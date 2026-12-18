@@ -73,6 +73,10 @@ def create_app(data_dir=None, token=None, protect_read=None):
     token = token if token is not None else os.environ.get("GAM_TOKEN", "")
     if protect_read is None:
         protect_read = os.environ.get("GAM_PROTECT_READ", "") not in ("", "0")
+    basic_user = os.environ.get("GAM_BASIC_USER", "")
+    basic_pass = os.environ.get("GAM_BASIC_PASS", "")
+    if bool(basic_user) != bool(basic_pass):
+        raise RuntimeError("set both GAM_BASIC_USER and GAM_BASIC_PASS (or neither)")
     os.makedirs(data_dir, exist_ok=True)
     for sub in ("assets", "collections", "thumbs"):
         os.makedirs(os.path.join(data_dir, sub), exist_ok=True)
@@ -124,8 +128,28 @@ def create_app(data_dir=None, token=None, protect_read=None):
             return h[7:].strip()
         return request.headers.get("X-GAM-Token") or request.cookies.get("gam_token") or ""
 
+    def basic_ok():
+        a = request.authorization
+        if not basic_user or not a or a.type != "basic":
+            return False
+        u = hmac.compare_digest((a.username or "").encode(), basic_user.encode())
+        pw = hmac.compare_digest((a.password or "").encode(), basic_pass.encode())
+        return u and pw
+
     def authed():
-        return (not token) or hmac.compare_digest(supplied_token(), token)
+        return (not token) or basic_ok() or hmac.compare_digest(supplied_token(), token)
+
+    @app.before_request
+    def _basic_wall():
+        """Login wall (GAM_BASIC_USER / GAM_BASIC_PASS): everything except /api/health needs HTTP basic auth, or the API token
+        (Authorization: Bearer / X-GAM-Token) for scripts. The browser asks once and then sends the credentials by itself.
+        Whoever passes the wall may also write; the token is then not needed for the browser."""
+        if not basic_user or request.path == "/api/health" or request.method == "OPTIONS":
+            return None
+        if basic_ok() or (token and hmac.compare_digest(supplied_token(), token)):
+            return None
+        return Response("login required", 401, {"WWW-Authenticate": 'Basic realm="Game Asset Manager", charset="UTF-8"',
+                                                "Cache-Control": "no-store"})
 
     @app.before_request
     def _auth():
@@ -290,8 +314,20 @@ def create_app(data_dir=None, token=None, protect_read=None):
     # ----------------------------------------------------------------- entities
     @app.get("/api/entities")
     def list_entities():
-        return jsonify(items=[{**{k: r[k] for k in r.keys() if k != "n"}, "count": r["n"]} for r in db().execute(
-            "SELECT e.*, (SELECT COUNT(*) FROM assets a WHERE a.entity=e.code) n FROM entities e ORDER BY e.category, e.name")])
+        con = db()
+        cover = {}
+        for r in con.execute("""SELECT a.entity e, f.id fid, f.kind k FROM files f JOIN assets a ON a.id=f.asset_id
+                                WHERE f.kind IN ('concept_image','model_image') ORDER BY a.id, f.sort, f.id"""):
+            c = cover.get(r["e"])
+            if c is None or (c[1] != "concept_image" and r["k"] == "concept_image"):
+                cover[r["e"]] = (r["fid"], r["k"])
+        items = []
+        for r in con.execute("SELECT e.*, (SELECT COUNT(*) FROM assets a WHERE a.entity=e.code) n FROM entities e ORDER BY e.category, e.name"):
+            d = {k: r[k] for k in r.keys() if k != "n"}
+            d["count"] = r["n"]
+            d["cover"] = f"/thumb/{cover[r['code']][0]}" if r["code"] in cover else None
+            items.append(d)
+        return jsonify(items=items)
 
     @app.put("/api/entities/<code>")
     def put_entity(code):

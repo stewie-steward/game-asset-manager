@@ -1,0 +1,42 @@
+# Docker Swarm stack for Game Asset Manager.
+#   export GAM_BASIC_USER=... GAM_BASIC_PASS=...    # or use docker secrets / an env file, see README
+#   docker stack deploy -c stack.example.yml gam
+# Plain docker compose works with the same file:  docker compose -f stack.example.yml up -d
+# (Swarm ignores `build`, compose ignores `deploy`; set `image` to your own registry copy if the GHCR one is private.)
+version: "3.8"
+
+services:
+  app:
+    image: ghcr.io/stewie-steward/game-asset-manager:latest
+    environment:
+      GAM_DATA: /data
+      PORT: "8850"
+      # Login wall: set both and the whole site (pages, files, API) asks for this user and password. Put TLS in front (proxy).
+      GAM_BASIC_USER: "${GAM_BASIC_USER:?set GAM_BASIC_USER}"
+      GAM_BASIC_PASS: "${GAM_BASIC_PASS:?set GAM_BASIC_PASS}"
+      # GAM_TOKEN: "..."            # optional: API token for scripts (Authorization: Bearer ...), passes the wall as well
+      # GAM_MAX_UPLOAD_MB: "200"
+    ports:
+      - "8850:8850"                 # drop this when a reverse proxy reaches the service over the `proxy` network
+    volumes:
+      - gam_data:/data              # SQLite database and all asset files: back this volume up
+    deploy:
+      replicas: 1                   # SQLite lives on one volume: exactly one replica
+      update_config:
+        order: stop-first
+      restart_policy:
+        condition: any
+      # labels for your proxy go here, e.g. Traefik:
+      #   - traefik.enable=true
+      #   - traefik.http.routers.gam.rule=Host(`assets.example.com`)
+      #   - traefik.http.routers.gam.tls=true
+      #   - traefik.http.services.gam.loadbalancer.server.port=8850
+    restart: unless-stopped
+    # networks: [proxy]             # the network your reverse proxy is on (then also declare it below)
+
+volumes:
+  gam_data:
+
+# networks:
+#   proxy:
+#     external: true

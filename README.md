@@ -47,12 +47,28 @@ Environment variables:
 |---|---|---|
 | `GAM_DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
 | `GAM_HOST`, `GAM_PORT` | `0.0.0.0`, `8850` | bind address (only for `python -m gam.app`) |
+| `GAM_BASIC_USER`, `GAM_BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
+| `GAM_WORKERS`, `GAM_THREADS` | `2`, `4` | gunicorn processes and threads (Docker image only) |
 | `GAM_TOKEN` | empty | if set, every change (uploads, ratings, feedback) needs this token. Without it the app is open. |
 | `GAM_PROTECT_READ` | off | `1` = reading needs the token too (the browser asks once and keeps a cookie) |
 | `GAM_MAX_UPLOAD_MB` | `200` | largest single upload |
 
-If you host it on the internet, set `GAM_TOKEN` (and `GAM_PROTECT_READ=1` for private assets) and put it behind HTTPS (a reverse proxy such as nginx or Caddy).
+If you host it on the internet, set `GAM_BASIC_USER`/`GAM_BASIC_PASS` (basic auth only protects you over HTTPS, so put it behind a TLS reverse proxy) or `GAM_TOKEN` (and `GAM_PROTECT_READ=1` for private assets) and put it behind HTTPS (a reverse proxy such as nginx or Caddy).
 Back up the data folder; `GET /api/export` returns all metadata as JSON.
+
+## Docker (compose or swarm)
+
+Image: `ghcr.io/stewie-steward/game-asset-manager:latest` (linux/amd64 and linux/arm64), built by CI on every push to `main` (the package is private by default: make it public in the GitHub package settings, or `docker login ghcr.io`). Or build it yourself: `docker build -t game-asset-manager .`
+
+```sh
+docker run -d --name gam -p 8850:8850 -v gam_data:/data \
+  -e GAM_BASIC_USER=stefan -e GAM_BASIC_PASS='a long password' ghcr.io/stewie-steward/game-asset-manager:latest
+```
+
+Compose or swarm: copy `stack.example.yml`, set `GAM_BASIC_USER` / `GAM_BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
+Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
+Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as uid 10001: with a bind mount the folder must be writable by it (`chown -R 10001 <dir>`).
+Fill a fresh instance from anywhere over HTTP, no file access needed: `GAM_URL=https://assets.example.com GAM_USER=stefan GAM_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
 
 ## API
 
