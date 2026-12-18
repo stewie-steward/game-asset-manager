@@ -179,11 +179,15 @@ def create_app(data_dir=None, token=None, protect_read=None):
         r = db().execute("SELECT AVG(stars) a, COUNT(*) n FROM ratings WHERE asset_id=?", (aid,)).fetchone()
         return {"avg": round(r["a"], 2) if r["a"] is not None else None, "count": r["n"]}
 
-    def list_item(r, files_by_asset, rat, fbn, cols):
+    def list_item(r, files_by_asset, rat, fbn, cols, mine=None):
         d = asset_row(r)
+        d["excerpt"] = (d.get("concept_prompt") or "")[:400]
         for k in ("concept_prompt", "negative_prompt", "model_prompt", "notes"):
             d.pop(k, None)
         files = files_by_asset.get(d["id"], [])
+        gf = [f for f in files if f["kind"] == "gif"]
+        gpick = next((f for f in gf if f["name"] in ("blue_move.gif", "move.gif", "walk.gif")), gf[0] if gf else None)
+        d["gif"] = f"/files/{d['id']}/gif/{gpick['name']}" if gpick else None
         kinds = {}
         for f in files:
             kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
@@ -197,6 +201,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
         d["has"] = {"concept": bool(cimg), "model_image": bool(mimg), "glb": "model_glb" in kinds,
                     "sprites": "sprite_sheet" in kinds, "gif": "gif" in kinds}
         d["rating"] = rat.get(d["id"], {"avg": None, "count": 0})
+        d["mine"] = (mine or {}).get(d["id"], 0)
         d["feedback_count"] = fbn.get(d["id"], 0)
         d["collections"] = cols.get(d["id"], [])
         return d
@@ -295,7 +300,9 @@ def create_app(data_dir=None, token=None, protect_read=None):
         sql = "SELECT * FROM assets" + (" WHERE " + " AND ".join(where) if where else "")
         rows = con.execute(sql, args).fetchall()
         files, rat, fbn, cols = bulk_context()
-        items = [list_item(r, files, rat, fbn, cols) for r in rows]
+        voter = request.args.get("voter")
+        mine = {x["asset_id"]: x["stars"] for x in con.execute("SELECT asset_id, stars FROM ratings WHERE voter=?", (voter,))} if voter else {}
+        items = [list_item(r, files, rat, fbn, cols, mine) for r in rows]
         sort = request.args.get("sort", "id")
         if sort == "rating":
             items.sort(key=lambda d: (-(d["rating"]["avg"] or 0), d["id"]))
