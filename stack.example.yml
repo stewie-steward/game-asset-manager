@@ -10,7 +10,7 @@ services:
     image: ghcr.io/stewie-steward/game-asset-manager:latest
     environment:
       GAM_DATA: /data
-      GAM_PORT: "8850"
+      PORT: "8850"
       # Login wall: set both and the whole site (pages, files, API) asks for this user and password. Put TLS in front (proxy).
       GAM_BASIC_USER: "${GAM_BASIC_USER:?set GAM_BASIC_USER}"
       GAM_BASIC_PASS: "${GAM_BASIC_PASS:?set GAM_BASIC_PASS}"

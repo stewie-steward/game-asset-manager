@@ -46,7 +46,7 @@ Environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `GAM_DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
-| `GAM_PORT` | `8850` | listening port (dev server and Docker image). In Docker keep it and map the port from outside, e.g. `-p 80:8850` |
+| `PORT` | `8850` | listening port (dev server and Docker image). In Docker keep it and map the port from outside, e.g. `-p 80:8850` |
 | `GAM_HOST` | `0.0.0.0` | bind address (only for `python -m gam.app`; the Docker image always binds all interfaces) |
 | `GAM_BASIC_USER`, `GAM_BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
 | `GAM_WORKERS`, `GAM_THREADS` | `2`, `4` | gunicorn processes and threads (Docker image only) |
@@ -67,7 +67,7 @@ docker run -d --name gam -p 8850:8850 -v gam_data:/data \
 ```
 
 Compose or swarm: copy `stack.example.yml`, set `GAM_BASIC_USER` / `GAM_BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
-To use another host port map it (`-p 80:8850`); leave the container's `GAM_PORT` alone. Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
+To use another host port map it (`-p 80:8850`); leave the container's `PORT` alone. Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
 Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as root, so bind mounts need no permission changes.
 Fill a fresh instance from anywhere over HTTP, no file access needed: `GAM_URL=https://assets.example.com GAM_USER=stefan GAM_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
 
