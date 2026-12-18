@@ -78,7 +78,7 @@ let IDX = -1; const HIST = [];           // position in the browser history (his
 window.addEventListener("scroll", () => { SCROLL[location.hash || "#/"] = window.scrollY; }, { passive: true });
 document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest('a[href^="#/"]')) PUSHING = true; }, true);
 function go(hash, replace) {
-  PUSHING = true;
+  PUSHING = true; SCROLL[location.hash || "#/"] = window.scrollY;
   if (replace) { history.replaceState(history.state, "", hash); route(); } else location.hash = hash;
 }
 function trackHistory() {
@@ -593,7 +593,11 @@ async function route(keepScroll) {
   } catch (e) { if (my === ROUTE_SEQ) $app.innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }
   if (my === ROUTE_SEQ) { if (RESTORE_Y) window.scrollTo(0, RESTORE_Y); RESTORE_Y = null; }
 }
-window.addEventListener("hashchange", () => route());
+window.addEventListener("hashchange", (e) => {
+  // the old page is still on screen here: remember where it was scrolled (does not depend on scroll events having fired)
+  try { SCROLL[new URL(e.oldURL).hash || "#/"] = window.scrollY; } catch (err) { /* ignore */ }
+  route();
+});
 (async () => {
   try { SESSION = await api("/api/session"); } catch (e) { /* ignore */ }
   renderWho();
