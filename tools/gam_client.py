@@ -4,6 +4,7 @@
   gam_client.py --url http://host:8850 [--token T] import manifest.json [--on-conflict update|skip|rename|error] [--workers 6] [--resume]
   gam_client.py --url ... ping
 
+If the server has the basic auth login wall: --user NAME --password PW (or GAM_USER / GAM_PASS).
 The token can also come from the GAM_TOKEN environment variable or a file given with --token-file.
 
 Manifest (JSON). Paths are local files, relative to the manifest's folder:
@@ -28,6 +29,7 @@ Id conflicts: --on-conflict error (default, reports 409), update, skip, or renam
 original_code). When an asset was renamed, its files and collection entries use the new id automatically.
 """
 import argparse
+import base64
 import json
 import mimetypes
 import os
@@ -39,9 +41,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 class Client:
-    def __init__(self, url, token=""):
+    def __init__(self, url, token="", basic=""):
         self.url = url.rstrip("/")
         self.token = token
+        self.basic = basic   # "user:password" for the basic auth login wall (GAM_BASIC_USER / GAM_BASIC_PASS on the server)
 
     def req(self, method, path, body=None, ctype=None, retries=3):
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
@@ -51,7 +54,9 @@ class Client:
             r = urllib.request.Request(self.url + path, data=data, method=method)
             if ctype:
                 r.add_header("Content-Type", ctype)
-            if self.token:
+            if self.basic:
+                r.add_header("Authorization", "Basic " + base64.b64encode(self.basic.encode()).decode())
+            elif self.token:
                 r.add_header("Authorization", "Bearer " + self.token)
             try:
                 with urllib.request.urlopen(r, timeout=300) as resp:
@@ -164,6 +169,8 @@ def main():
     ap.add_argument("--url", default=os.environ.get("GAM_URL", "http://localhost:8850"))
     ap.add_argument("--token", default=os.environ.get("GAM_TOKEN", ""))
     ap.add_argument("--token-file")
+    ap.add_argument("--user", default=os.environ.get("GAM_USER", ""))
+    ap.add_argument("--password", default=os.environ.get("GAM_PASS", ""))
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ping")
     im = sub.add_parser("import")
@@ -175,9 +182,10 @@ def main():
     token = a.token
     if a.token_file:
         token = open(os.path.expanduser(a.token_file)).read().strip()
-    c = Client(a.url, token)
+    c = Client(a.url, token, f"{a.user}:{a.password}" if a.user else "")
     if a.cmd == "ping":
         print(c.req("GET", "/api/health"))
+        print(c.req("GET", "/api/session"))   # behind the login wall this proves the credentials work
     else:
         do_import(c, a.manifest, a.on_conflict, a.workers, a.resume)
 

@@ -273,7 +273,7 @@ async function pageAsset(my, id) {
   const F = (k) => a.files.filter((f) => f.kind === k);
   const concept = F("concept_image"), models = F("model_image"), glb = F("model_glb")[0], sheets = F("sprite_sheet"), gifs = F("gif");
   const mine = (a.ratings.find((r) => r.voter === voter()) || {}).stars || 0;
-  const kv = [["Entity", a.entity_name ? `${a.entity_name} (${a.entity})` : a.entity], ["Category", a.category], ["Generator", a.generator], ["Style / LoRA", a.style], ["Variant", a.variant], ["Seed", a.seed],
+  const kv = [["Entity", a.entity ? { href: "#/entity/" + enc(a.entity), text: a.entity_name ? `${a.entity_name} (${a.entity})` : a.entity } : ""], ["Category", a.category], ["Generator", a.generator], ["Style / LoRA", a.style], ["Variant", a.variant], ["Seed", a.seed],
     ["Status", a.status], ["Source", a.source], ["Original code", a.original_code], ["Original entity", a.meta && a.meta.original_entity ? `${a.meta.original_entity.name} (${a.meta.original_entity.code})` : ""], ["Games", (a.games || []).join(", ")], ["Created", fmtDate(a.created_at)]]
     .filter(([, v]) => v);
   const copy = (txt) => `<button class="ghost" data-copy="${esc(txt)}">Copy</button>`;
@@ -285,7 +285,7 @@ async function pageAsset(my, id) {
   <section class="box"><div class="head"><div class="headtxt"><h1 class="mono" style="margin:0">${esc(a.id)}</h1><div style="font-size:17px">${esc(a.description || (a.name && !a.name.includes(a.id) ? a.name : ""))}</div></div>
     <div class="ratebox" id="rateBox">${stars(0, true, mine)}<div class="small rateinfo" id="rateInfo">${a.rating.count ? `average ${a.rating.avg.toFixed(1)} from ${a.rating.count} vote(s)` : "no votes yet"}</div><div class="small">click a star (again to clear)</div></div></div>
     <div class="row" style="margin-top:8px"><a class="btn" href="#/asset/${enc(a.id)}/edit">Edit</a><div class="chips">${(a.tags || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div></div>
-    <dl class="kv" style="margin-top:10px">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    <dl class="kv" style="margin-top:10px">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${v && v.href ? `<a href="${v.href}">${esc(v.text)}</a>` : esc(v)}</dd>`).join("")}</dl>
     ${a.notes ? `<p>${esc(a.notes)}</p>` : ""}</section>
 
   <section class="box"><h3>Concept</h3><div class="two"><div>${concept.length ? concept.map((f) => `<img class="pic" src="${f.thumb}?w=900" data-zoom="${f.url}" alt="${esc(a.id)}">`).join("") : `<div class="small">No concept picture.</div>`}</div>
@@ -494,6 +494,44 @@ async function pageCollections(my) {
   restoreScroll();
 }
 
+async function pageEntities(my) {
+  setNav("entities");
+  const d = await api("/api/entities"); if (my !== ROUTE_SEQ) return;
+  const groups = new Map();
+  d.items.forEach((e) => { const k = e.category || "(no category)"; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(e); });
+  const card = (e) => `<a class="card" href="#/entity/${enc(e.code)}"><div class="img">${e.cover ? `<img loading="lazy" src="${e.cover}" alt="">` : `<span class="small">no picture</span>`}</div>
+    <div class="meta"><span class="id" style="font-family:inherit">${esc(e.name)}</span><span class="sub">${esc(e.code)}</span><span class="sub">${e.count} asset${e.count === 1 ? "" : "s"}</span></div></a>`;
+  $app.innerHTML = `<div class="bar"><b>Entities</b><span class="small">${d.items.length} game objects (Barracks, Tank, ...). Open one to see all its assets.</span></div>` +
+    ([...groups.keys()].sort(natural).map((k) => `<h2 class="group">${esc(k)} <small>${groups.get(k).length}</small></h2><div class="grid" style="--card:200px">${groups.get(k).map(card).join("")}</div>`).join("") || `<div class="empty">No entities yet.</div>`);
+  restoreScroll();
+}
+
+async function pageEntity(my, code) {
+  setNav("entities");
+  let e, d;
+  try { [e, d] = await Promise.all([api("/api/entities"), api("/api/assets?" + new URLSearchParams({ entity: code, sort: "id", voter: voter() }))]); }
+  catch (err) { if (my !== ROUTE_SEQ) return; $app.innerHTML = `<div class="empty">Error: ${esc(err.message)}. <a href="#/entities">Back</a></div>`; return; }
+  if (my !== ROUTE_SEQ) return;
+  const ent = e.items.find((x) => x.code === code);
+  if (!ent) { $app.innerHTML = `<div class="empty">Entity not found. <a href="#/entities">Back</a></div>`; return; }
+  listContext(d.items.map((a) => a.id), "#/entity/" + enc(code), ent.name);
+  const card = (a) => {
+    const t = a.concept_thumb || a.model_thumb, sub = [a.generator, a.style].filter(Boolean).join(" / ");
+    return `<a class="card" href="#/asset/${enc(a.id)}"><div class="img">${t ? `<img loading="lazy" src="${t}" alt="${esc(a.id)}">` : `<span class="small">no picture</span>`}</div>
+      <div class="meta"><span class="id">${esc(a.id)}</span><span class="sub" title="${esc(sub)}">${esc(sub)}</span><span>${ratingLine(a.rating)}${a.feedback_count ? ` <span class="avg">&#128172; ${a.feedback_count}</span>` : ""}</span>${badges(a)}</div></a>`;
+  };
+  // group by source so the generations of one entity stay readable; a single source shows no heading
+  const groups = new Map();
+  d.items.forEach((a) => { const k = a.source || ""; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); });
+  const names = [...groups.keys()].sort(natural);
+  $app.innerHTML = `<div class="navrow"><a href="#/entities" data-back>&larr; Entities</a></div>
+  <section class="box"><h1 style="margin:0 0 6px">${esc(ent.name)}</h1>
+    <div class="chips"><span class="chip">${esc(ent.code)}</span>${ent.category ? `<span class="chip">${esc(ent.category)}</span>` : ""}<span class="chip">${d.total} asset${d.total === 1 ? "" : "s"}</span>
+    <a class="chip" href="#/new-asset?entity=${enc(ent.name)}">+ New asset</a></div></section>
+  ${names.map((n) => `${names.length > 1 ? `<h2 class="group">${esc(n || "(no source)")} <small>${groups.get(n).length}</small></h2>` : ""}<div class="grid" style="--card:170px">${groups.get(n).map(card).join("")}</div>`).join("") || `<div class="empty">No assets for this entity.</div>`}`;
+  restoreScroll();
+}
+
 async function pageCollection(my, slug) {
   setNav("collections");
   let c; try { c = await api("/api/collections/" + enc(slug)); } catch (e) { if (my !== ROUTE_SEQ) return; $app.innerHTML = `<div class="empty">Collection not found. <a href="#/collections">Back</a></div>`; return; }
@@ -510,7 +548,7 @@ async function pageCollection(my, slug) {
   <div class="row" style="margin-top:12px"><label class="btn">Upload pictures<input type="file" id="picUp" accept="image/*" multiple hidden></label><span class="small" id="picMsg"></span></div>
   <h2 class="group">Assets <small>${c.assets.length}</small> <button id="addToggle" style="margin-left:auto">+ Add assets</button></h2>
   <div id="addPanel" class="box" hidden><div class="row"><input type="search" id="addQ" placeholder="Search id, entity, description, prompt" size="30"><button class="primary" id="addGo">Add selected</button><span class="small" id="addMsg"></span></div><div class="grid" id="addRes" style="--card:110px;margin-top:10px"></div></div>
-  <div class="grid" id="colAssets" style="--card:170px">${c.assets.map((a) => { const t = a.concept_thumb || a.model_thumb; return `<div class="card hascorner"><a href="#/asset/${enc(a.id)}"><div class="img">${t ? `<img loading="lazy" src="${t}" alt="">` : ""}</div><div class="meta"><span class="id">${esc(a.id)}</span><span>${ratingLine(a.rating)}</span></div></a><a href="#" class="corner" data-rmasset="${esc(a.id)}" title="remove from this collection" onclick="return false">&times;</a></div>`; }).join("")}</div>`;
+  <div class="grid" id="colAssets" style="--card:170px">${c.assets.map((a) => { const t = a.concept_thumb || a.model_thumb; return `<a class="card" href="#/asset/${enc(a.id)}"><div class="img">${t ? `<img loading="lazy" src="${t}" alt="">` : ""}</div><div class="meta"><span class="id">${esc(a.id)}</span><span>${ratingLine(a.rating)}</span></div></a>`; }).join("")}</div>`;
   document.getElementById("delCol").onclick = async () => { if (confirm(`Delete the collection "${c.title}" (its ${c.assets.length} assets stay)?`)) { await api("/api/collections/" + enc(slug), { method: "DELETE" }); META = null; go("#/collections", true); } };
   document.getElementById("picUp").onchange = async (e) => {
     const msg = document.getElementById("picMsg"); let n = 0;
@@ -518,8 +556,6 @@ async function pageCollection(my, slug) {
     route(true);
   };
   $app.onclick = async (e) => {
-    const rm = e.target.closest("[data-rmasset]");
-    if (rm) { await api(`/api/collections/${enc(slug)}/assets/${enc(rm.dataset.rmasset)}`, { method: "DELETE" }); rm.closest(".card").remove(); return; }
     const dp = e.target.closest("[data-delpic]");
     if (dp && confirm("Delete this picture from the collection?")) { await api("/api/pictures/" + dp.dataset.delpic, { method: "DELETE" }); route(true); }
   };
@@ -588,6 +624,8 @@ async function route(keepScroll) {
     else if (m[0] === "collection" && m[1] && m[2] === "edit") await pageCollectionForm(my, m[1]);
     else if (m[0] === "collection" && m[1]) await pageCollection(my, m[1]);
     else if (m[0] === "new-collection") await pageCollectionForm(my, null);
+    else if (m[0] === "entities") await pageEntities(my);
+    else if (m[0] === "entity" && m[1]) await pageEntity(my, m[1]);
     else if (m[0] === "feedback") await pageFeedback(my);
     else await pageAssets(my);
   } catch (e) { if (my === ROUTE_SEQ) $app.innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }

@@ -122,9 +122,6 @@ select.st-open{border-color:var(--accent)}select.st-done{border-color:var(--good
 .fb .fbhead{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .fb.done{opacity:.75}
 a.x{color:var(--muted);margin-left:4px}a.x:hover{color:var(--bad);text-decoration:none}
-.card.hascorner{position:relative}.card.hascorner>a:first-child{color:var(--text);display:flex;flex-direction:column}
-.card .corner{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.6);color:#fff;border-radius:99px;width:22px;height:22px;text-align:center;line-height:20px;opacity:0}
-.card.hascorner:hover .corner{opacity:1}
 .pick{position:relative;cursor:pointer}.pick input{position:absolute;top:6px;left:6px;z-index:2}.pick.sel{border-color:var(--accent2);box-shadow:0 0 0 2px var(--accent2)}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--panel2);border:1px solid var(--good);padding:8px 16px;border-radius:10px;z-index:60}
 #toast.bad{border-color:var(--bad)}#toast[hidden]{display:none}

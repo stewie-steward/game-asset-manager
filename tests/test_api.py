@@ -141,3 +141,49 @@ def test_migration_of_an_old_database():
     assert cl.get("/api/meta").get_json()["entities"][0]["code"] == "SC-BARR"
     assert cl.get("/api/collections").get_json()["items"][0]["date"] is None
     create_app(d)  # second start is a no-op
+
+
+def test_basic_auth_wall(monkeypatch):
+    import base64
+    monkeypatch.setenv("GAM_BASIC_USER", "stefan"); monkeypatch.setenv("GAM_BASIC_PASS", "pw:with:colons")
+    c = create_app(tempfile.mkdtemp()).test_client()
+    ok = {"Authorization": "Basic " + base64.b64encode(b"stefan:pw:with:colons").decode()}
+    bad = {"Authorization": "Basic " + base64.b64encode(b"stefan:nope").decode()}
+    # health stays open for the container health check, everything else needs the login
+    assert c.get("/api/health").status_code == 200
+    for path in ("/", "/api/assets", "/api/session", "/static/app.js", "/files/x/y/z", "/thumb/1"):
+        r = c.get(path)
+        assert r.status_code == 401 and "Basic" in r.headers["WWW-Authenticate"], path
+    assert c.get("/api/assets", headers=bad).status_code == 401
+    assert c.post("/api/assets", json={"entity_name": "Tank"}, headers=bad).status_code == 401
+    assert c.get("/", headers=ok).status_code == 200
+    r = c.post("/api/assets", json={"entity_name": "Tank", "category": "Vehicle"}, headers=ok)   # writes pass without an extra token
+    assert r.status_code == 201 and r.get_json()["id"] == "TANK-001"
+    assert c.get("/api/session", headers=ok).get_json()["authed"] is True
+
+
+def test_basic_auth_needs_both(monkeypatch):
+    import pytest
+    monkeypatch.setenv("GAM_BASIC_USER", "x"); monkeypatch.delenv("GAM_BASIC_PASS", raising=False)
+    with pytest.raises(RuntimeError):
+        create_app(tempfile.mkdtemp())
+
+
+def test_token_still_passes_the_wall(monkeypatch):
+    monkeypatch.setenv("GAM_BASIC_USER", "u"); monkeypatch.setenv("GAM_BASIC_PASS", "p")
+    c = create_app(tempfile.mkdtemp(), token="tok").test_client()
+    assert c.get("/api/assets").status_code == 401
+    assert c.get("/api/assets", headers={"Authorization": "Bearer tok"}).status_code == 200
+    assert c.post("/api/assets", json={"entity_name": "Tank"}, headers={"X-GAM-Token": "tok"}).status_code == 201
+
+
+def test_entities_list_has_cover_and_count():
+    c = client()
+    a = c.post("/api/assets", json={"entity_name": "Barracks", "category": "Building"}).get_json()["id"]
+    c.post("/api/assets", json={"entity_name": "Barracks", "category": "Building"})
+    c.post("/api/assets", json={"entity_name": "Tank", "category": "Vehicle"})
+    c.put(f"/api/assets/{a}/files/concept_image/c.png", data=png(), content_type="image/png")
+    items = {e["name"]: e for e in c.get("/api/entities").get_json()["items"]}
+    assert items["Barracks"]["count"] == 2 and items["Barracks"]["cover"].startswith("/thumb/")
+    assert items["Tank"]["count"] == 1 and items["Tank"]["cover"] is None
+    assert c.get("/api/assets?entity=" + items["Barracks"]["code"]).get_json()["total"] == 2
