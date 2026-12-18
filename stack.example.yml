@@ -1,5 +1,5 @@
 # Docker Swarm stack for Game Asset Manager.
-#   export GAM_BASIC_USER=... GAM_BASIC_PASS=...    # or use docker secrets / an env file, see README
+#   export BASIC_USER=... BASIC_PASS=...    # or use docker secrets / an env file, see README
 #   docker stack deploy -c stack.example.yml gam
 # Plain docker compose works with the same file:  docker compose -f stack.example.yml up -d
 # (Swarm ignores `build`, compose ignores `deploy`; set `image` to your own registry copy if the GHCR one is private.)
@@ -9,13 +9,13 @@ services:
   app:
     image: ghcr.io/stewie-steward/game-asset-manager:latest
     environment:
-      GAM_DATA: /data
+      DATA: /data
       PORT: "8850"
       # Login wall: set both and the whole site (pages, files, API) asks for this user and password. Put TLS in front (proxy).
-      GAM_BASIC_USER: "${GAM_BASIC_USER:?set GAM_BASIC_USER}"
-      GAM_BASIC_PASS: "${GAM_BASIC_PASS:?set GAM_BASIC_PASS}"
-      # GAM_TOKEN: "..."            # optional: API token for scripts (Authorization: Bearer ...), passes the wall as well
-      # GAM_MAX_UPLOAD_MB: "200"
+      BASIC_USER: "${BASIC_USER:?set BASIC_USER}"
+      BASIC_PASS: "${BASIC_PASS:?set BASIC_PASS}"
+      # TOKEN: "..."            # optional: API token for scripts (Authorization: Bearer ...), passes the wall as well
+      # MAX_UPLOAD_MB: "200"
     ports:
       - "8850:8850"                 # drop this when a reverse proxy reaches the service over the `proxy` network
     volumes:

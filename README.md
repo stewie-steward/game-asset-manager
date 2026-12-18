@@ -31,7 +31,7 @@ The overview groups by **category** (unit, vehicle, building ...), **entity**, *
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-GAM_DATA=./data .venv/bin/python -m gam.app          # http://localhost:8850
+DATA=./data .venv/bin/python -m gam.app          # http://localhost:8850
 .venv/bin/python -m pytest tests                      # needs: pip install pytest
 ```
 
@@ -45,16 +45,16 @@ Environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `GAM_DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
+| `DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
 | `PORT` | `8850` | listening port (dev server and Docker image). In Docker keep it and map the port from outside, e.g. `-p 80:8850` |
-| `GAM_HOST` | `0.0.0.0` | bind address (only for `python -m gam.app`; the Docker image always binds all interfaces) |
-| `GAM_BASIC_USER`, `GAM_BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
-| `GAM_WORKERS`, `GAM_THREADS` | `2`, `4` | gunicorn processes and threads (Docker image only) |
-| `GAM_TOKEN` | empty | if set, every change (uploads, ratings, feedback) needs this token. Without it the app is open. |
-| `GAM_PROTECT_READ` | off | `1` = reading needs the token too (the browser asks once and keeps a cookie) |
-| `GAM_MAX_UPLOAD_MB` | `200` | largest single upload |
+| `HOST` | `0.0.0.0` | bind address (only for `python -m gam.app`; the Docker image always binds all interfaces) |
+| `BASIC_USER`, `BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
+| `WORKERS`, `THREADS` | `2`, `4` | gunicorn processes and threads (Docker image only) |
+| `TOKEN` | empty | if set, every change (uploads, ratings, feedback) needs this token. Without it the app is open. |
+| `PROTECT_READ` | off | `1` = reading needs the token too (the browser asks once and keeps a cookie) |
+| `MAX_UPLOAD_MB` | `200` | largest single upload |
 
-If you host it on the internet, set `GAM_BASIC_USER`/`GAM_BASIC_PASS` (basic auth only protects you over HTTPS, so put it behind a TLS reverse proxy) or `GAM_TOKEN` (and `GAM_PROTECT_READ=1` for private assets) and put it behind HTTPS (a reverse proxy such as nginx or Caddy).
+If you host it on the internet, set `BASIC_USER`/`BASIC_PASS` (basic auth only protects you over HTTPS, so put it behind a TLS reverse proxy) or `TOKEN` (and `PROTECT_READ=1` for private assets) and put it behind HTTPS (a reverse proxy such as nginx or Caddy).
 Back up the data folder; `GET /api/export` returns all metadata as JSON.
 
 ## Docker (compose or swarm)
@@ -63,13 +63,13 @@ Image: `ghcr.io/stewie-steward/game-asset-manager:latest` (linux/amd64 and linux
 
 ```sh
 docker run -d --name gam -p 8850:8850 -v gam_data:/data \
-  -e GAM_BASIC_USER=stefan -e GAM_BASIC_PASS='a long password' ghcr.io/stewie-steward/game-asset-manager:latest
+  -e BASIC_USER=stefan -e BASIC_PASS='a long password' ghcr.io/stewie-steward/game-asset-manager:latest
 ```
 
-Compose or swarm: copy `stack.example.yml`, set `GAM_BASIC_USER` / `GAM_BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
+Compose or swarm: copy `stack.example.yml`, set `BASIC_USER` / `BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
 To use another host port map it (`-p 80:8850`); leave the container's `PORT` alone. Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
 Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as root, so bind mounts need no permission changes.
-Fill a fresh instance from anywhere over HTTP, no file access needed: `GAM_URL=https://assets.example.com GAM_USER=stefan GAM_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
+Fill a fresh instance from anywhere over HTTP, no file access needed: `URL=https://assets.example.com BASIC_USER=stefan BASIC_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
 
 ## API
 
@@ -112,7 +112,7 @@ pictures and an optional demo site). Re-running it is safe (`--on-conflict updat
 ### curl example
 
 ```sh
-H="Authorization: Bearer $GAM_TOKEN"; U=http://localhost:8850
+H="Authorization: Bearer $TOKEN"; U=http://localhost:8850
 curl -H "$H" -H 'Content-Type: application/json' -d '{"id":"TNK-M2","name":"Tank","generator":"Z-Image-Turbo","concept_prompt":"..."}' $U/api/assets
 curl -H "$H" -H 'Content-Type: image/png' --data-binary @tank.png "$U/api/assets/TNK-M2/files/concept_image/tank.png"
 curl -H "$H" -H 'Content-Type: model/gltf-binary' --data-binary @tank.glb "$U/api/assets/TNK-M2/files/model_glb/tank.glb"

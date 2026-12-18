@@ -4,8 +4,8 @@
   gam_client.py --url http://host:8850 [--token T] import manifest.json [--on-conflict update|skip|rename|error] [--workers 6] [--resume]
   gam_client.py --url ... ping
 
-If the server has the basic auth login wall: --user NAME --password PW (or GAM_USER / GAM_PASS).
-The token can also come from the GAM_TOKEN environment variable or a file given with --token-file.
+If the server has the basic auth login wall: --user NAME --password PW (or BASIC_USER / BASIC_PASS).
+The token can also come from the TOKEN environment variable or a file given with --token-file.
 
 Manifest (JSON). Paths are local files, relative to the manifest's folder:
 {
@@ -44,7 +44,7 @@ class Client:
     def __init__(self, url, token="", basic=""):
         self.url = url.rstrip("/")
         self.token = token
-        self.basic = basic   # "user:password" for the basic auth login wall (GAM_BASIC_USER / GAM_BASIC_PASS on the server)
+        self.basic = basic   # "user:password" for the basic auth login wall (BASIC_USER / BASIC_PASS on the server)
 
     def req(self, method, path, body=None, ctype=None, retries=3):
         data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
@@ -166,11 +166,11 @@ def do_import(c, manifest_path, on_conflict, workers, resume=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--url", default=os.environ.get("GAM_URL", "http://localhost:8850"))
-    ap.add_argument("--token", default=os.environ.get("GAM_TOKEN", ""))
+    ap.add_argument("--url", default=os.environ.get("URL", "http://localhost:8850"))
+    ap.add_argument("--token", default=os.environ.get("TOKEN", ""))
     ap.add_argument("--token-file")
-    ap.add_argument("--user", default=os.environ.get("GAM_USER", ""))
-    ap.add_argument("--password", default=os.environ.get("GAM_PASS", ""))
+    ap.add_argument("--user", default=os.environ.get("BASIC_USER", ""))
+    ap.add_argument("--password", default=os.environ.get("BASIC_PASS", ""))
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ping")
     im = sub.add_parser("import")

@@ -10,7 +10,7 @@ if [ ! -x "$HERE/.venv/bin/python" ]; then
   "$HERE/.venv/bin/pip" install -q -r "$HERE/requirements.txt" gunicorn
 fi
 mkdir -p "$DATA" "$HOME/.config/systemd/user"
-# optional: a token file makes all writes (also ratings) require it: ~/.config/game-asset-manager/env containing GAM_TOKEN=...
+# optional: a token file makes all writes (also ratings) require it: ~/.config/game-asset-manager/env containing TOKEN=...
 cat > "$HOME/.config/systemd/user/game-asset-manager.service" <<EOF
 [Unit]
 Description=Game Asset Manager
@@ -18,7 +18,7 @@ After=network.target
 
 [Service]
 WorkingDirectory=$HERE
-Environment=GAM_DATA=$DATA
+Environment=DATA=$DATA
 EnvironmentFile=-%h/.config/game-asset-manager/env
 ExecStart=$HERE/.venv/bin/gunicorn -w 2 --threads 4 -b 0.0.0.0:$PORT --timeout 300 "gam.app:create_app()"
 Restart=on-failure

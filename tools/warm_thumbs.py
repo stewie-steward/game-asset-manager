@@ -4,8 +4,8 @@ import argparse, json, os, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--url", default=os.environ.get("GAM_URL", "http://localhost:8850"))
-ap.add_argument("--token", default=os.environ.get("GAM_TOKEN", ""))
+ap.add_argument("--url", default=os.environ.get("URL", "http://localhost:8850"))
+ap.add_argument("--token", default=os.environ.get("TOKEN", ""))
 ap.add_argument("--width", default="320")
 a = ap.parse_args()
 
