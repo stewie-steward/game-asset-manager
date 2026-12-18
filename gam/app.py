@@ -327,9 +327,9 @@ def create_app(data_dir=None, token=None, protect_read=None):
         if src["code"] == dst["code"]:
             return err("same entity")
         n = 0
-        for a in con.execute("SELECT id, meta, variant FROM assets WHERE entity=?", (code,)).fetchall():
+        for a in con.execute("SELECT id, meta, variant, entity_name FROM assets WHERE entity=?", (code,)).fetchall():
             m = jl(a["meta"], {})
-            m.setdefault("original_entity", {"code": src["code"], "name": src["name"]})
+            m.setdefault("original_entity", {"code": src["code"], "name": a["entity_name"] or src["name"]})
             var = a["variant"] or (str(body["variant"]) if body.get("variant") else None)
             con.execute("UPDATE assets SET entity=?, entity_name=?, category=?, meta=?, variant=?, updated_at=? WHERE id=?",
                         (dst["code"], dst["name"], dst["category"], json.dumps(m, ensure_ascii=False), var, now(), a["id"]))
