@@ -1115,7 +1115,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
 
 def main():
     app = create_app()
-    app.run(host=os.environ.get("GAM_HOST", "0.0.0.0"), port=int(os.environ.get("GAM_PORT", "8850")), threaded=True)
+    app.run(host=os.environ.get("GAM_HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8850")), threaded=True)
 
 
 if __name__ == "__main__":
