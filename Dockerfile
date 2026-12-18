@@ -5,8 +5,8 @@ COPY requirements.txt ./
 RUN pip install -r requirements.txt gunicorn
 COPY gam ./gam
 COPY tools ./tools
-RUN useradd --system --uid 10001 --home-dir /app gam && mkdir -p /data && chown gam /data
-USER gam
+RUN mkdir -p /data
+# runs as root on purpose: inside a container a non-root user cannot write gunicorn's control socket in /app, and bind mounts need no chown
 VOLUME /data
 EXPOSE 8850
 HEALTHCHECK --interval=30s --timeout=4s --start-period=20s --retries=3 \
