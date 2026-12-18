@@ -145,7 +145,7 @@ def test_migration_of_an_old_database():
 
 def test_basic_auth_wall(monkeypatch):
     import base64
-    monkeypatch.setenv("GAM_BASIC_USER", "stefan"); monkeypatch.setenv("GAM_BASIC_PASS", "pw:with:colons")
+    monkeypatch.setenv("BASIC_USER", "stefan"); monkeypatch.setenv("BASIC_PASS", "pw:with:colons")
     c = create_app(tempfile.mkdtemp()).test_client()
     ok = {"Authorization": "Basic " + base64.b64encode(b"stefan:pw:with:colons").decode()}
     bad = {"Authorization": "Basic " + base64.b64encode(b"stefan:nope").decode()}
@@ -164,13 +164,13 @@ def test_basic_auth_wall(monkeypatch):
 
 def test_basic_auth_needs_both(monkeypatch):
     import pytest
-    monkeypatch.setenv("GAM_BASIC_USER", "x"); monkeypatch.delenv("GAM_BASIC_PASS", raising=False)
+    monkeypatch.setenv("BASIC_USER", "x"); monkeypatch.delenv("BASIC_PASS", raising=False)
     with pytest.raises(RuntimeError):
         create_app(tempfile.mkdtemp())
 
 
 def test_token_still_passes_the_wall(monkeypatch):
-    monkeypatch.setenv("GAM_BASIC_USER", "u"); monkeypatch.setenv("GAM_BASIC_PASS", "p")
+    monkeypatch.setenv("BASIC_USER", "u"); monkeypatch.setenv("BASIC_PASS", "p")
     c = create_app(tempfile.mkdtemp(), token="tok").test_client()
     assert c.get("/api/assets").status_code == 401
     assert c.get("/api/assets", headers={"Authorization": "Bearer tok"}).status_code == 200

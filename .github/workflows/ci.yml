@@ -34,7 +34,7 @@ jobs:
           tags: gam:smoke
       - name: Smoke test the container (basic auth wall)
         run: |
-          docker run -d --name gam -p 8850:8850 -e GAM_BASIC_USER=ci -e GAM_BASIC_PASS=secret gam:smoke
+          docker run -d --name gam -p 8850:8850 -e BASIC_USER=ci -e BASIC_PASS=secret gam:smoke
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:8850/api/health >/dev/null && break; sleep 2; done
           docker logs gam
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8850/)" = 401

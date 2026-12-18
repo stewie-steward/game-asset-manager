@@ -69,14 +69,14 @@ CREATE INDEX IF NOT EXISTS i_fb_asset ON feedback(asset_id);
 
 
 def create_app(data_dir=None, token=None, protect_read=None):
-    data_dir = os.path.abspath(data_dir or os.environ.get("GAM_DATA", "data"))
-    token = token if token is not None else os.environ.get("GAM_TOKEN", "")
+    data_dir = os.path.abspath(data_dir or os.environ.get("DATA", "data"))
+    token = token if token is not None else os.environ.get("TOKEN", "")
     if protect_read is None:
-        protect_read = os.environ.get("GAM_PROTECT_READ", "") not in ("", "0")
-    basic_user = os.environ.get("GAM_BASIC_USER", "")
-    basic_pass = os.environ.get("GAM_BASIC_PASS", "")
+        protect_read = os.environ.get("PROTECT_READ", "") not in ("", "0")
+    basic_user = os.environ.get("BASIC_USER", "")
+    basic_pass = os.environ.get("BASIC_PASS", "")
     if bool(basic_user) != bool(basic_pass):
-        raise RuntimeError("set both GAM_BASIC_USER and GAM_BASIC_PASS (or neither)")
+        raise RuntimeError("set both BASIC_USER and BASIC_PASS (or neither)")
     os.makedirs(data_dir, exist_ok=True)
     for sub in ("assets", "collections", "thumbs"):
         os.makedirs(os.path.join(data_dir, sub), exist_ok=True)
@@ -104,7 +104,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
         c.close()
 
     app = Flask(__name__, static_folder=os.path.join(os.path.dirname(__file__), "static"), static_url_path="/static")
-    app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("GAM_MAX_UPLOAD_MB", "200")) * 1024 * 1024
+    app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("MAX_UPLOAD_MB", "200")) * 1024 * 1024
     app.config["DATA_DIR"] = data_dir
     app.json.sort_keys = False
 
@@ -141,7 +141,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
 
     @app.before_request
     def _basic_wall():
-        """Login wall (GAM_BASIC_USER / GAM_BASIC_PASS): everything except /api/health needs HTTP basic auth, or the API token
+        """Login wall (BASIC_USER / BASIC_PASS): everything except /api/health needs HTTP basic auth, or the API token
         (Authorization: Bearer / X-GAM-Token) for scripts. The browser asks once and then sends the credentials by itself.
         Whoever passes the wall may also write; the token is then not needed for the browser."""
         if not basic_user or request.path == "/api/health" or request.method == "OPTIONS":
@@ -1115,7 +1115,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
 
 def main():
     app = create_app()
-    app.run(host=os.environ.get("GAM_HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8850")), threaded=True)
+    app.run(host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "8850")), threaded=True)
 
 
 if __name__ == "__main__":
