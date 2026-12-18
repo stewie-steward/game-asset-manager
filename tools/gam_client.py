@@ -9,7 +9,7 @@ The token can also come from the GAM_TOKEN environment variable or a file given 
 Manifest (JSON). Paths are local files, relative to the manifest's folder:
 {
   "assets": [{
-     "id": "TNK-M2", "name": "Tank", "entity": "TNK", "entity_name": "Tank", "category": "Vehicle",
+     "id": "TNK-M2", "name": "Tank", "description": "...", "entity": "TNK", "entity_name": "Tank", "category": "Vehicle",   (name and category come from the entity: first import of a code wins)
      "generator": "Z-Image-Turbo", "style": "...", "concept_prompt": "...", "model_prompt": "...", "model_method": "...",
      "tags": [], "games": [], "meta": {}, "source": "...",
      "files": [{"kind": "concept_image", "path": "img/TNK-M2.png", "name": "optional upload name", "label": "...", "sort": 0,
@@ -17,6 +17,7 @@ Manifest (JSON). Paths are local files, relative to the manifest's folder:
   }],
   "collections": [{
      "slug": "run-1", "title": "...", "description": "...", "generator": "...", "game": "...", "source": "...",
+     "date": "2026-12-11T06:30",   (ISO or unix seconds; lists show newest first)
      "assets": ["TNK-M2"],
      "pictures": [{"path": "shots/a.png", "caption": "...", "assets": ["TNK-M2"], "position": 0, "kind": "picture|download"}],
      "site": {"dir": "demo/col", "index": "index.html"}
