@@ -46,7 +46,8 @@ Environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `GAM_DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
-| `GAM_HOST`, `GAM_PORT` | `0.0.0.0`, `8850` | bind address (only for `python -m gam.app`) |
+| `GAM_HOST`, `GAM_PORT` | `0.0.0.0`, `8850` | bind address (only for `python -m gam.app`, not the Docker image) |
+| `PORT` | `8850` | listening port inside the Docker image (gunicorn). Keep it and map the port from outside (`-p 80:8850`); `GAM_PORT` is ignored there |
 | `GAM_BASIC_USER`, `GAM_BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
 | `GAM_WORKERS`, `GAM_THREADS` | `2`, `4` | gunicorn processes and threads (Docker image only) |
 | `GAM_TOKEN` | empty | if set, every change (uploads, ratings, feedback) needs this token. Without it the app is open. |
@@ -66,8 +67,8 @@ docker run -d --name gam -p 8850:8850 -v gam_data:/data \
 ```
 
 Compose or swarm: copy `stack.example.yml`, set `GAM_BASIC_USER` / `GAM_BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
-Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
-Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as uid 10001: with a bind mount the folder must be writable by it (`chown -R 10001 <dir>`).
+To use another host port map it (`-p 80:8850`); do not change the container's `PORT`. Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
+Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as root, so bind mounts need no permission changes.
 Fill a fresh instance from anywhere over HTTP, no file access needed: `GAM_URL=https://assets.example.com GAM_USER=stefan GAM_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
 
 ## API
