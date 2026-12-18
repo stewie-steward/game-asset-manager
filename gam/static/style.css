@@ -84,3 +84,12 @@ model-viewer{width:100%;height:480px;background:radial-gradient(circle at 50% 40
 .pictures figcaption{padding:6px 10px;font-size:13px;color:var(--muted)}
 .navrow{display:flex;justify-content:space-between;margin-bottom:10px}
 @media(max-width:600px){main{padding:10px}header#top{gap:8px;padding:8px 10px}.stars.edit span{font-size:34px}}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.rows{display:flex;flex-direction:column;gap:8px}
+.rowitem{display:grid;grid-template-columns:110px 110px 110px minmax(0,1fr) 150px;gap:10px;align-items:start;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px}
+.rpic{aspect-ratio:1;background:repeating-conic-gradient(var(--panel2) 0 25%,var(--panel) 0 50%) 0 0/16px 16px;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.rpic img{width:100%;height:100%;object-fit:contain}
+.excerpt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer;margin:3px 0}
+.excerpt.open{-webkit-line-clamp:unset}
+.rrate{text-align:right}.rrate .stars.edit span{font-size:24px}
+@media(max-width:800px){.rowitem{grid-template-columns:80px 80px minmax(0,1fr)}.rowitem .rpic:nth-child(3){display:none}.rrate{grid-column:1/-1;text-align:left}}

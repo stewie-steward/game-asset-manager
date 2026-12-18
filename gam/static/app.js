@@ -39,9 +39,9 @@ const voter = () => LS.get("voter", "me");
 document.getElementById("unlock").onclick = () => unlock().catch(() => {});
 
 /* ---------- shared bits ---------- */
-function stars(avg, edit, mine) {
+function stars(avg, edit, mine, noid) {
   const v = edit ? (mine || 0) : Math.round(avg || 0);
-  let h = `<span class="stars${edit ? " edit" : ""}" ${edit ? 'id="starEdit"' : ""}>`;
+  let h = `<span class="stars${edit ? " edit" : ""}" ${edit && !noid ? 'id="starEdit"' : ""} data-mine="${mine || 0}">`;
   for (let i = 1; i <= 5; i++) h += `<span data-s="${i}" class="${i <= v ? "f" : ""}">&#9733;</span>`;
   return h + "</span>";
 }
@@ -66,7 +66,7 @@ function fmtDate(ts) { return ts ? new Date(ts * 1000).toLocaleString() : ""; }
 const natural = (a, b) => String(a).localeCompare(String(b), undefined, { numeric: true });
 
 /* ---------- overview ---------- */
-const DEF = { q: "", group: "category", category: "", entity: "", generator: "", source: "", has: "", rating: "", sort: "id", size: 190, thumb: "concept", collection: "", game: "", tag: "" };
+const DEF = { q: "", group: "category", category: "", entity: "", generator: "", source: "", has: "", rating: "", sort: "id", view: "cards", size: 190, thumb: "concept", collection: "", game: "", tag: "" };
 let FILTER = { ...DEF, ...LS.get("filter", {}) };
 let LASTLIST = [];
 
@@ -88,6 +88,7 @@ async function pageAssets() {
     <select id="fHas">${opts([{ v: "concept", l: "with concept" }, { v: "model_image", l: "with 3D picture" }, { v: "glb", l: "with 3D model" }, { v: "sprites", l: "with sprites" }, { v: "gif", l: "with gifs" }], f.has, "Any stage")}</select>
     <select id="fRating">${opts([{ v: "unrated", l: "not rated" }, { v: "any", l: "rated" }, { v: "3", l: "3+ stars" }, { v: "4", l: "4+ stars" }, { v: "5", l: "5 stars" }, { v: "fb", l: "has feedback" }], f.rating, "Any rating")}</select>
     <select id="fSort">${opts([{ v: "rating", l: "sort: rating" }, { v: "newest", l: "sort: newest" }], f.sort === "id" ? "" : f.sort, "sort: id")}</select>
+    <div class="seg" id="viewSeg" title="Layout">${[["cards", "Cards"], ["rows", "Rows"]].map(([v, l]) => `<button data-v="${v}" class="${f.view === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <div class="seg" id="thumbSeg" title="Card picture">${[["concept", "Concept"], ["model", "3D"]].map(([v, l]) => `<button data-t="${v}" class="${f.thumb === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <label>Size <input type="range" id="size" min="110" max="360" value="${f.size}"></label>
     <button id="reset" class="ghost">Reset</button>
@@ -101,6 +102,7 @@ async function pageAssets() {
   bind("fCollection", "collection"); bind("fHas", "has"); bind("fRating", "rating"); bind("fSort", "sort");
   let tm; document.getElementById("q").oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { FILTER.q = e.target.value; reload(); }, 250); };
   document.getElementById("groupSeg").onclick = (e) => { const g = e.target.dataset.g; if (!g) return; FILTER.group = g; save(); pageAssets(); };
+  document.getElementById("viewSeg").onclick = (e) => { const v = e.target.dataset.v; if (!v) return; FILTER.view = v; save(); pageAssets(); };
   document.getElementById("thumbSeg").onclick = (e) => { const t = e.target.dataset.t; if (!t) return; FILTER.thumb = t; save(); pageAssets(); };
   document.getElementById("size").oninput = (e) => { FILTER.size = +e.target.value; save(); document.getElementById("list").style.setProperty("--card", FILTER.size + "px"); };
   document.getElementById("reset").onclick = () => { FILTER = { ...DEF }; save(); pageAssets(); };
@@ -115,7 +117,7 @@ async function loadList() {
   else if (f.rating === "fb") p.set("with_feedback", "1");
   else if (f.rating === "any") p.set("min_rating", "0.5");
   else if (f.rating) p.set("min_rating", f.rating);
-  p.set("sort", f.sort);
+  p.set("sort", f.sort); p.set("voter", voter());
   const d = await api("/api/assets?" + p);
   LASTLIST = d.items.map((a) => a.id);
   sessionStorage.setItem("gam.list", JSON.stringify(LASTLIST));
@@ -133,6 +135,14 @@ async function loadList() {
       default: return [""];
     }
   };
+  const row = (a) => `<div class="rowitem" data-id="${esc(a.id)}">
+      <a href="#/asset/${enc(a.id)}" class="rpic">${a.concept_thumb ? `<img loading="lazy" src="${a.concept_thumb}" alt="">` : ""}</a>
+      <a href="#/asset/${enc(a.id)}" class="rpic">${a.model_thumb ? `<img loading="lazy" src="${a.model_thumb}" alt="">` : ""}</a>
+      <div class="rpic">${a.gif ? `<img loading="lazy" src="${a.gif}" alt="">` : ""}</div>
+      <div class="rinfo"><a href="#/asset/${enc(a.id)}"><b class="mono">${esc(a.id)}</b></a> <span class="small">${esc([a.entity_name, a.generator, a.style].filter(Boolean).join(" / "))}</span>
+        ${a.excerpt ? `<div class="small excerpt" title="click to expand">${esc(a.excerpt)}</div>` : ""}
+        <div class="chips">${a.collections.map((c) => `<a class="chip" href="#/collection/${enc(c)}">${esc(c)}</a>`).join("")}</div>${badges(a)}</div>
+      <div class="rrate">${stars(0, true, a.mine, true)}<div class="avg">${a.rating.count ? "avg " + a.rating.avg.toFixed(1) + " (" + a.rating.count + ")" : "not rated"}</div><a class="avg" href="#/asset/${enc(a.id)}">${a.feedback_count ? "&#128172; " + a.feedback_count : "feedback"}</a></div></div>`;
   const groups = new Map();
   d.items.forEach((a) => key(a).forEach((k) => { if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }));
   const names = [...groups.keys()].sort(natural);
@@ -143,7 +153,17 @@ async function loadList() {
       <div class="meta"><span class="id">${esc(a.id)}</span><span class="sub" title="${esc(sub)}">${esc(sub)}</span>
       <span>${ratingLine(a.rating)}${a.feedback_count ? ` <span class="avg" title="feedback entries">&#128172; ${a.feedback_count}</span>` : ""}</span>${badges(a)}</div></a>`;
   };
-  el.innerHTML = names.map((n) => `${n ? `<h2 class="group">${esc(n)} <small>${groups.get(n).length}</small></h2>` : ""}<div class="grid">${groups.get(n).map(card).join("")}</div>`).join("");
+  el.innerHTML = names.map((n) => `${n ? `<h2 class="group">${esc(n)} <small>${groups.get(n).length}</small></h2>` : ""}${f.view === "rows" ? `<div class="rows">${groups.get(n).map(row).join("")}</div>` : `<div class="grid">${groups.get(n).map(card).join("")}</div>`}`).join("");
+  el.onclick = async (e) => {
+    const ex = e.target.closest(".excerpt"); if (ex) { ex.classList.toggle("open"); return; }
+    const st = e.target.closest(".stars.edit span"); if (!st) return;
+    const rw = st.closest(".rowitem"), box = st.closest(".stars"); const cur = +box.dataset.mine || 0, s_ = +st.dataset.s, v = s_ === cur ? 0 : s_;
+    try {
+      const r = await api(`/api/assets/${enc(rw.dataset.id)}/rating`, { method: "POST", json: { stars: v, voter: voter() } });
+      box.dataset.mine = v; box.querySelectorAll("span").forEach((x) => x.classList.toggle("f", +x.dataset.s <= v));
+      rw.querySelector(".rrate .avg").textContent = r.rating.count ? `avg ${r.rating.avg.toFixed(1)} (${r.rating.count})` : "not rated";
+    } catch (err) { alert(err.message); }
+  };
 }
 
 /* ---------- asset detail ---------- */
