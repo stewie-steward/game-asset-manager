@@ -17,7 +17,11 @@ data folder (SQLite database plus plain files) and filled through an HTTP API, s
 | Sprite sheets plus an animated player (team, animation, facing) | asset page |
 | Animation GIFs | asset page |
 | Collections the asset is in and the collection pictures that show it | asset page |
-| Rating (5 stars, one vote per voter name) and feedback | asset page, overview cards |
+| Rating (5 stars, one vote per voter name) and feedback with a status (open / worked in / won't do) | asset page, overview cards, **Feedback** list |
+
+Everything can also be created in the app: **+ New asset** (description, entity and category with autocomplete or a new one, concept prompt, optional
+picture; the id is generated as `<ENTITY CODE>-<NNN>`), **+ New collection** (title, date, generator, game; then add assets with the picker or from an asset page, upload pictures),
+**Edit** on assets and collections. **Feedback** (top bar) lists all feedback newest first; set each entry to *Worked in* once it is in the asset.
 
 The overview groups by **category** (unit, vehicle, building ...), **entity**, **generator**, **source** or **collection**, and filters by stage
 (has concept / 3D picture / 3D model / sprites / gifs), rating, feedback and free text.
@@ -56,15 +60,19 @@ All responses are JSON. Send the token as `Authorization: Bearer <token>` (or he
 
 | Call | Purpose |
 |---|---|
-| `GET /api/health`, `GET /api/meta` | liveness; filter values (generators, categories, entities, collections) |
-| `GET /api/assets?q=&category=&entity=&generator=&source=&collection=&has=concept\|model_image\|3d\|sprites\|gif&min_rating=&unrated=1&with_feedback=1&sort=id\|rating\|newest` | list |
-| `POST /api/assets` `{id, name, entity, entity_name, category, generator, style, seed, concept_prompt, model_prompt, model_method, tags[], games[], meta{}, ...}` | create. Id taken: `409`, or `?on_conflict=update\|skip\|rename` (rename stores `<id>-v2` and keeps `original_code`) |
+| `GET /api/health`, `GET /api/meta` | liveness; filter values (generators, categories, entities with counts, collections, feedback counts) |
+| `GET /api/assets?q=&category=&entity=&generator=&source=&collection=&has=concept\|model_image\|3d\|sprites\|gif&min_rating=&unrated=1&with_feedback=1\|open&sort=id\|rating\|newest` | list |
+| `POST /api/assets` `{id, name, description, entity, entity_name, category, generator, style, seed, concept_prompt, model_prompt, model_method, tags[], games[], meta{}, ...}` | create. **Without `id` the server generates `<ENTITY CODE>-<NNN>`** (needs `entity` or `entity_name`). Id taken: `409`, or `?on_conflict=update\|skip\|rename` (rename stores `<id>-v2` and keeps `original_code`) |
+| `GET /api/entities`, `PUT /api/entities/<code>` `{name, category}`, `POST /api/entities/<code>/merge` `{into, variant}`, `DELETE ...` | entities are the game objects (Barracks, Tank). An asset's `entity_name` and `category` always come from its entity; an unknown entity is created on first use (code from `entity`, else derived from `entity_name`). Rename/category change propagates to all its assets; merge moves assets (ids never change, `meta.original_entity` keeps the old code) |
 | `GET/PUT/PATCH/DELETE /api/assets/<id>` | read, upsert/update fields, delete (with its files) |
 | `PUT /api/assets/<id>/files/<kind>/<name>?label=&sort=&meta={json}` (raw body) or `POST /api/assets/<id>/files` (multipart: `file`, `kind`, `label`, `meta`) | upload a file. `kind` is `concept_image`, `model_image`, `model_glb`, `sprite_sheet`, `sprite_atlas`, `gif` or `other`. Same name replaces. |
 | `DELETE /api/files/<file id>` | remove a file |
 | `POST /api/assets/<id>/rating` `{stars: 0-5, voter}` | vote (0 clears) |
 | `POST /api/assets/<id>/feedback` `{text, author}`, `DELETE /api/feedback/<id>` | feedback |
-| `PUT /api/collections/<slug>` `{title, description, generator, game, source, site_index, assets: [ids]}` | create or update a collection (`assets` replaces the membership) |
+| `GET /api/feedback?status=open\|done\|wontfix&asset=&q=` | all feedback, newest first, with asset info and counts per status |
+| `PATCH /api/feedback/<id>` `{status: open\|done\|wontfix, note}` | mark feedback as worked into the asset (`done`) or decided against (`wontfix`) |
+| `PUT /api/collections/<slug>` `{title, description, generator, game, source, date, site_index, assets: [ids]}` | create or update a collection (`assets` replaces the membership). `date` is unix seconds or ISO (`2026-12-11`, `2026-12-11T06:30`, `...Z`); lists are newest first |
+| `POST /api/collections` `{title, ...same fields}` | create without choosing a slug (made from the title); date defaults to now |
 | `POST /api/collections/<slug>/assets` `{ids: []}` | add assets |
 | `PUT /api/collections/<slug>/files/<path>?kind=picture\|download&caption=&assets=A,B&position=` (raw body) | upload a collection picture or download (a PDF). Without `kind` it is a file of the collection's static demo site. |
 | `GET /api/collections`, `GET /api/collections/<slug>`, `DELETE ...`, `DELETE /api/pictures/<id>` | read and delete |

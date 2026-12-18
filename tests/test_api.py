@@ -66,3 +66,78 @@ def test_auth():
     c.post("/api/login", json={"token": "s3cret"})
     assert c.post("/api/assets/X/rating", json={"stars": 5}).status_code == 200  # cookie
     assert c.get("/api/session").get_json()["authed"] is True
+
+
+def test_entities_and_generated_ids():
+    c = client()
+    # new entity from a name: code derived, id generated as <CODE>-<NNN>
+    r = c.post("/api/assets", json={"entity_name": "Archery range", "category": "Building", "description": "d", "concept_prompt": "p"})
+    assert r.status_code == 201 and r.get_json()["generated"] is True
+    aid = r.get_json()["id"]
+    a = c.get(f"/api/assets/{aid}").get_json()
+    assert aid.endswith("-001") and a["entity_name"] == "Archery range" and a["category"] == "Building" and a["description"] == "d"
+    # existing entity (by code, and by name in any case): category follows the entity, numbering continues, legacy ids count
+    c.post("/api/assets", json={"id": "TNK-017", "entity": "TNK", "entity_name": "Tank", "category": "Vehicle"})
+    r = c.post("/api/assets", json={"entity": "TNK", "category": "Wrong"}).get_json()
+    assert r["id"] == "TNK-018"
+    r2 = c.post("/api/assets", json={"entity_name": "tank"}).get_json()
+    assert r2["id"] == "TNK-019"
+    assert c.get("/api/assets/TNK-019").get_json()["category"] == "Vehicle"
+    assert c.post("/api/assets", json={"description": "no entity"}).status_code == 400
+    ents = {e["code"]: e for e in c.get("/api/meta").get_json()["entities"]}
+    assert ents["TNK"]["count"] == 3 and ents["TNK"]["category"] == "Vehicle"
+    # rename propagates, merge keeps the old code in meta and never touches ids
+    c.put("/api/entities/TNK", json={"name": "Battle tank", "category": "Ground vehicle"})
+    assert c.get("/api/assets/TNK-017").get_json()["entity_name"] == "Battle tank"
+    c.post("/api/assets", json={"id": "TK-1", "entity": "TK", "entity_name": "Tank (old)", "category": "Vehicle"})
+    r = c.post("/api/entities/TK/merge", json={"into": "TNK", "variant": "old"}).get_json()
+    assert r["moved"] == 1
+    a = c.get("/api/assets/TK-1").get_json()
+    assert a["entity"] == "TNK" and a["entity_name"] == "Battle tank" and a["meta"]["original_entity"]["code"] == "TK" and a["variant"] == "old"
+    assert c.put("/api/entities/XX", json={"name": "battle tank"}).status_code == 409
+
+
+def test_feedback_status_and_collection_dates():
+    c = client()
+    c.post("/api/assets", json={"id": "A-1", "entity": "A", "entity_name": "Alpha"})
+    f = c.post("/api/assets/A-1/feedback", json={"text": "more red", "author": "s"}).get_json()
+    assert f["status"] == "open"
+    assert c.get("/api/feedback?status=open").get_json()["counts"] == {"open": 1, "done": 0, "wontfix": 0}
+    g = c.patch(f"/api/feedback/{f['id']}", json={"status": "done", "note": "red now"}).get_json()
+    assert g["status"] == "done" and g["resolved_at"] and g["note"] == "red now"
+    assert c.get("/api/feedback?status=open").get_json()["total"] == 0
+    assert c.get("/api/feedback?status=done").get_json()["items"][0]["asset_id"] == "A-1"
+    assert c.patch(f"/api/feedback/{f['id']}", json={"status": "bogus"}).status_code == 400
+    assert c.get("/api/assets?with_feedback=open").get_json()["total"] == 0
+    # collections: ISO date, create without slug, newest first
+    c.put("/api/collections/old", json={"title": "Old", "date": "2026-12-10"})
+    r = c.post("/api/collections", json={"title": "New Round: Flux!", "date": "2026-12-17T21:00:00Z", "assets": ["A-1"]})
+    assert r.status_code == 201 and r.get_json()["slug"] == "new-round-flux" and r.get_json()["assets"][0]["id"] == "A-1"
+    assert c.post("/api/collections", json={"title": "New Round: Flux!"}).get_json()["slug"] == "new-round-flux-2"
+    assert [x["slug"] for x in c.get("/api/collections").get_json()["items"]][-1] == "old"
+    assert c.put("/api/collections/old", json={"date": "nonsense"}).status_code == 400
+
+
+def test_migration_of_an_old_database():
+    """A database from the first release (no description/status/date columns, no entities table) must open and keep its data."""
+    import sqlite3
+    d = tempfile.mkdtemp()
+    c = sqlite3.connect(os.path.join(d, "gam.sqlite"))
+    c.executescript("""
+      CREATE TABLE assets(id TEXT PRIMARY KEY, name TEXT, entity TEXT, entity_name TEXT, category TEXT, generator TEXT, generator_code TEXT,
+        style TEXT, variant TEXT, seed TEXT, concept_prompt TEXT, negative_prompt TEXT, model_prompt TEXT, model_method TEXT,
+        status TEXT DEFAULT 'concept', source TEXT, original_code TEXT, notes TEXT, tags TEXT DEFAULT '[]', games TEXT DEFAULT '[]',
+        meta TEXT DEFAULT '{}', created_at REAL, updated_at REAL);
+      CREATE TABLE feedback(id INTEGER PRIMARY KEY AUTOINCREMENT, asset_id TEXT NOT NULL, author TEXT, text TEXT NOT NULL, ts REAL);
+      CREATE TABLE collections(slug TEXT PRIMARY KEY, title TEXT, description TEXT, generator TEXT, game TEXT, source TEXT, site_index TEXT,
+        meta TEXT DEFAULT '{}', created_at REAL, updated_at REAL);
+      INSERT INTO assets(id, entity, entity_name, category) VALUES('SC-BARR-001','SC-BARR','medieval barracks','Building');
+      INSERT INTO feedback(asset_id, author, text, ts) VALUES('SC-BARR-001','me','old note',1.0);
+      INSERT INTO collections(slug,title,created_at) VALUES('x','X',5.0);""")
+    c.commit(); c.close()
+    app = create_app(d)
+    cl = app.test_client()
+    assert cl.get("/api/feedback").get_json()["items"][0]["status"] == "open"
+    assert cl.get("/api/meta").get_json()["entities"][0]["code"] == "SC-BARR"
+    assert cl.get("/api/collections").get_json()["items"][0]["date"] is None
+    create_app(d)  # second start is a no-op

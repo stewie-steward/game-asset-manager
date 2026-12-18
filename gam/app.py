@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import time
+from datetime import datetime
 
 from flask import Flask, Response, abort, g, jsonify, request, send_file, send_from_directory
 
@@ -24,10 +25,12 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,79}$")
 KINDS = ("concept_image", "model_image", "model_glb", "sprite_sheet", "sprite_atlas", "gif", "other")
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 ASSET_FIELDS = (
-    "name", "entity", "entity_name", "category", "generator", "generator_code", "style", "variant", "seed",
+    "name", "description", "entity", "entity_name", "category", "generator", "generator_code", "style", "variant", "seed",
     "concept_prompt", "negative_prompt", "model_prompt", "model_method", "status", "source", "original_code", "notes",
 )
 JSON_FIELDS = ("tags", "games", "meta")
+FB_STATUSES = ("open", "done", "wontfix")  # open = not worked in yet, done = worked into the asset, wontfix = decided against
+ENTITY_ASSET_FIELDS = ("entity", "entity_name", "category")  # owned by the entity once an asset has one
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets(
@@ -58,6 +61,8 @@ CREATE TABLE IF NOT EXISTS pictures(
 CREATE TABLE IF NOT EXISTS picture_assets(
   picture_id INTEGER NOT NULL REFERENCES pictures(id) ON DELETE CASCADE, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
   PRIMARY KEY(picture_id, asset_id));
+CREATE TABLE IF NOT EXISTS entities(
+  code TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT);
 CREATE INDEX IF NOT EXISTS i_files_asset ON files(asset_id);
 CREATE INDEX IF NOT EXISTS i_fb_asset ON feedback(asset_id);
 """
@@ -72,9 +77,27 @@ def create_app(data_dir=None, token=None, protect_read=None):
     for sub in ("assets", "collections", "thumbs"):
         os.makedirs(os.path.join(data_dir, sub), exist_ok=True)
     db_path = os.path.join(data_dir, "gam.sqlite")
-    with sqlite3.connect(db_path) as c:
+    c = sqlite3.connect(db_path, timeout=60, isolation_level=None)
+    try:
         c.execute("PRAGMA journal_mode=WAL")
         c.executescript(SCHEMA)
+        # Migration of a database from an earlier release, in one write transaction: several gunicorn workers start at once and
+        # must not both ALTER the same table.
+        c.execute("BEGIN IMMEDIATE")
+        for table, col, decl in (("assets", "description", "TEXT"), ("feedback", "status", "TEXT DEFAULT 'open'"),
+                                 ("feedback", "resolved_at", "REAL"), ("feedback", "note", "TEXT"),
+                                 ("collections", "date", "REAL")):
+            if col not in [r[1] for r in c.execute(f"PRAGMA table_info({table})")]:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        c.execute("UPDATE feedback SET status='open' WHERE status IS NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS i_fb_status ON feedback(status)")
+        # entities: one row per game object; every entity code that assets already use gets a row
+        c.execute("""INSERT OR IGNORE INTO entities(code, name, category)
+                     SELECT entity, COALESCE(MAX(NULLIF(entity_name, '')), entity), MAX(category) FROM assets
+                     WHERE entity IS NOT NULL AND entity != '' GROUP BY entity""")
+        c.execute("COMMIT")
+    finally:
+        c.close()
 
     app = Flask(__name__, static_folder=os.path.join(os.path.dirname(__file__), "static"), static_url_path="/static")
     app.config["MAX_CONTENT_LENGTH"] = int(os.environ.get("GAM_MAX_UPLOAD_MB", "200")) * 1024 * 1024
@@ -179,7 +202,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
         r = db().execute("SELECT AVG(stars) a, COUNT(*) n FROM ratings WHERE asset_id=?", (aid,)).fetchone()
         return {"avg": round(r["a"], 2) if r["a"] is not None else None, "count": r["n"]}
 
-    def list_item(r, files_by_asset, rat, fbn, cols, mine=None):
+    def list_item(r, files_by_asset, rat, fbn, cols, mine=None, fbo=None):
+        fbo = fbo or {}
         d = asset_row(r)
         d["excerpt"] = (d.get("concept_prompt") or "")[:400]
         for k in ("concept_prompt", "negative_prompt", "model_prompt", "notes"):
@@ -203,6 +227,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
         d["rating"] = rat.get(d["id"], {"avg": None, "count": 0})
         d["mine"] = (mine or {}).get(d["id"], 0)
         d["feedback_count"] = fbn.get(d["id"], 0)
+        d["feedback_open"] = fbo.get(d["id"], 0)
         d["collections"] = cols.get(d["id"], [])
         return d
 
@@ -214,10 +239,11 @@ def create_app(data_dir=None, token=None, protect_read=None):
         rat = {r["asset_id"]: {"avg": round(r["a"], 2), "count": r["n"]}
                for r in con.execute("SELECT asset_id, AVG(stars) a, COUNT(*) n FROM ratings GROUP BY asset_id")}
         fbn = {r["asset_id"]: r["n"] for r in con.execute("SELECT asset_id, COUNT(*) n FROM feedback GROUP BY asset_id")}
+        fbo = {r["asset_id"]: r["n"] for r in con.execute("SELECT asset_id, COUNT(*) n FROM feedback WHERE COALESCE(status,'open')='open' GROUP BY asset_id")}
         cols = {}
         for r in con.execute("SELECT ca.asset_id, c.slug FROM collection_assets ca JOIN collections c USING(slug) ORDER BY c.slug"):
             cols.setdefault(r["asset_id"], []).append(r["slug"])
-        return files, rat, fbn, cols
+        return files, rat, fbn, cols, fbo
 
     # ------------------------------------------------------------------ session
     @app.get("/api/health")
@@ -251,12 +277,75 @@ def create_app(data_dir=None, token=None, protect_read=None):
         con = db()
         def distinct(col):
             return [r[0] for r in con.execute(f"SELECT DISTINCT {col} FROM assets WHERE {col} IS NOT NULL AND {col}!='' ORDER BY {col}")]
-        ents = [{"entity": r["entity"], "name": r["entity_name"], "category": r["category"]}
-                for r in con.execute("SELECT DISTINCT entity, entity_name, category FROM assets WHERE entity IS NOT NULL ORDER BY category, entity")]
-        return jsonify(generators=distinct("generator"), categories=distinct("category"), entities=ents,
+        ents = [{"entity": r["code"], "code": r["code"], "name": r["name"], "category": r["category"], "count": r["n"]}
+                for r in con.execute("""SELECT e.*, (SELECT COUNT(*) FROM assets a WHERE a.entity=e.code) n FROM entities e
+                                        ORDER BY e.category, e.name""")]
+        cats = sorted({c for c in distinct("category")} | {e["category"] for e in ents if e["category"]})
+        return jsonify(generators=distinct("generator"), categories=cats, entities=ents,
                        statuses=distinct("status"), sources=distinct("source"),
-                       collections=[{"slug": r["slug"], "title": r["title"]} for r in con.execute("SELECT slug,title FROM collections ORDER BY title")],
+                       collections=[{"slug": r["slug"], "title": r["title"], "date": r["date"]} for r in con.execute("SELECT slug,title,date FROM collections ORDER BY COALESCE(date,0) DESC, title")],
+                       feedback={r["status"]: r["n"] for r in con.execute("SELECT COALESCE(status,'open') status, COUNT(*) n FROM feedback GROUP BY 1")},
                        tags=sorted({t for r in con.execute("SELECT tags FROM assets") for t in jl(r[0], [])}))
+
+    # ----------------------------------------------------------------- entities
+    @app.get("/api/entities")
+    def list_entities():
+        return jsonify(items=[{**{k: r[k] for k in r.keys() if k != "n"}, "count": r["n"]} for r in db().execute(
+            "SELECT e.*, (SELECT COUNT(*) FROM assets a WHERE a.entity=e.code) n FROM entities e ORDER BY e.category, e.name")])
+
+    @app.put("/api/entities/<code>")
+    def put_entity(code):
+        """Create or rename an entity / change its category; all assets of the entity follow."""
+        if not ID_RE.match(code):
+            return err("code must match " + ID_RE.pattern)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return err("JSON object body required")
+        con = db()
+        r = con.execute("SELECT * FROM entities WHERE code=?", (code,)).fetchone()
+        name = str(body.get("name") or (r["name"] if r else code)).strip()
+        cat = body.get("category", r["category"] if r else None)
+        other = con.execute("SELECT code FROM entities WHERE lower(name)=lower(?) AND code!=?", (name, code)).fetchone()
+        if other:
+            return err("another entity already has this name", 409, existing=other["code"], hint="merge with POST /api/entities/<code>/merge")
+        con.execute("INSERT INTO entities(code,name,category) VALUES(?,?,?) ON CONFLICT(code) DO UPDATE SET name=excluded.name, category=excluded.category",
+                    (code, name, cat))
+        con.execute("UPDATE assets SET entity_name=?, category=?, updated_at=? WHERE entity=?", (name, cat, now(), code))
+        con.commit()
+        return jsonify(code=code, name=name, category=cat)
+
+    @app.post("/api/entities/<code>/merge")
+    def merge_entity(code):
+        """Move all assets of `code` to the entity `into` (same game object under two names) and drop `code`.
+        meta.original_entity keeps the old code on every moved asset; `variant` (optional) fills an empty variant."""
+        body = request.get_json(silent=True) or {}
+        con = db()
+        src = con.execute("SELECT * FROM entities WHERE code=?", (code,)).fetchone()
+        dst = entity_by(str(body.get("into") or ""))
+        if not src or not dst:
+            return err("unknown entity", 404)
+        if src["code"] == dst["code"]:
+            return err("same entity")
+        n = 0
+        for a in con.execute("SELECT id, meta, variant FROM assets WHERE entity=?", (code,)).fetchall():
+            m = jl(a["meta"], {})
+            m.setdefault("original_entity", {"code": src["code"], "name": src["name"]})
+            var = a["variant"] or (str(body["variant"]) if body.get("variant") else None)
+            con.execute("UPDATE assets SET entity=?, entity_name=?, category=?, meta=?, variant=?, updated_at=? WHERE id=?",
+                        (dst["code"], dst["name"], dst["category"], json.dumps(m, ensure_ascii=False), var, now(), a["id"]))
+            n += 1
+        con.execute("DELETE FROM entities WHERE code=?", (code,))
+        con.commit()
+        return jsonify(ok=True, moved=n, into=dst["code"])
+
+    @app.delete("/api/entities/<code>")
+    def delete_entity(code):
+        con = db()
+        if con.execute("SELECT 1 FROM assets WHERE entity=?", (code,)).fetchone():
+            return err("entity still has assets (merge it instead)", 409)
+        con.execute("DELETE FROM entities WHERE code=?", (code,))
+        con.commit()
+        return jsonify(ok=True)
 
     @app.get("/api/assets")
     def list_assets():
@@ -264,8 +353,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
         where, args = [], []
         q = (request.args.get("q") or "").strip()
         if q:
-            where.append("(id LIKE ? OR name LIKE ? OR concept_prompt LIKE ? OR notes LIKE ? OR tags LIKE ? OR style LIKE ? OR generator LIKE ?)")
-            args += [f"%{q}%"] * 7
+            where.append("(id LIKE ? OR name LIKE ? OR description LIKE ? OR entity_name LIKE ? OR concept_prompt LIKE ? OR notes LIKE ? OR tags LIKE ? OR style LIKE ? OR generator LIKE ?)")
+            args += [f"%{q}%"] * 9
         for key in ("entity", "category", "generator", "status", "source", "style"):
             v = request.args.getlist(key)
             if v:
@@ -295,14 +384,17 @@ def create_app(data_dir=None, token=None, protect_read=None):
             args.append(float(minr))
         if request.args.get("unrated") == "1":
             where.append("id NOT IN (SELECT asset_id FROM ratings)")
-        if request.args.get("with_feedback") == "1":
+        wf = request.args.get("with_feedback")
+        if wf == "1":
             where.append("id IN (SELECT asset_id FROM feedback)")
+        elif wf == "open":
+            where.append("id IN (SELECT asset_id FROM feedback WHERE COALESCE(status,'open')='open')")
         sql = "SELECT * FROM assets" + (" WHERE " + " AND ".join(where) if where else "")
         rows = con.execute(sql, args).fetchall()
-        files, rat, fbn, cols = bulk_context()
+        files, rat, fbn, cols, fbo = bulk_context()
         voter = request.args.get("voter")
         mine = {x["asset_id"]: x["stars"] for x in con.execute("SELECT asset_id, stars FROM ratings WHERE voter=?", (voter,))} if voter else {}
-        items = [list_item(r, files, rat, fbn, cols, mine) for r in rows]
+        items = [list_item(r, files, rat, fbn, cols, mine, fbo) for r in rows]
         sort = request.args.get("sort", "id")
         if sort == "rating":
             items.sort(key=lambda d: (-(d["rating"]["avg"] or 0), d["id"]))
@@ -340,13 +432,65 @@ def create_app(data_dir=None, token=None, protect_read=None):
             return err("not found", 404)
         return jsonify(d)
 
+    # --------------------------------------------------------------- entities
+    def derive_code(name):
+        """A short unique entity code from a name: 'Archery range' -> 'AR', 'Tank' -> 'TANK' (never an existing code)."""
+        words = re.findall(r"[A-Za-z0-9]+", name or "")
+        base = ("".join(w[0] for w in words) if len(words) > 1 else (words[0][:4] if words else "ENT")).upper()
+        if len(base) < 2 and words:
+            base = words[0][:3].upper()
+        code, n = base, 2
+        while db().execute("SELECT 1 FROM entities WHERE lower(code)=lower(?)", (code,)).fetchone():
+            code, n = f"{base}{n}", n + 1
+        return code
+
+    def entity_by(code=None, name=None):
+        con = db()
+        if code:
+            r = (con.execute("SELECT * FROM entities WHERE code=?", (code,)).fetchone()
+                 or con.execute("SELECT * FROM entities WHERE lower(code)=lower(?)", (code,)).fetchone())
+            if r:
+                return r
+        if name:
+            return con.execute("SELECT * FROM entities WHERE lower(name)=lower(?)", (name,)).fetchone()
+        return None
+
+    def resolve_entity(body, current_category=None):
+        """Turn the entity part of a request into (entity, entity_name, category), creating the entity when it is new.
+        `entity` is a code (or an existing name), `entity_name` a display name. Returns None if the body says nothing about it."""
+        if "entity" not in body and "entity_name" not in body:
+            return None
+        code = str(body.get("entity") or "").strip()
+        name = str(body.get("entity_name") or "").strip()
+        if "entity" in body and not code and not name:
+            return (None, None, body["category"] if "category" in body else current_category)  # explicitly cleared
+        row = entity_by(code or None, name or code or None)
+        if row is None:
+            if not code:
+                code = derive_code(name)
+            if not ID_RE.match(code):
+                raise ValueError("entity code must match " + ID_RE.pattern)
+            db().execute("INSERT INTO entities(code,name,category) VALUES(?,?,?)",
+                         (code, name or code, body.get("category") or current_category or "Other"))
+            row = entity_by(code)
+        return (row["code"], row["name"], row["category"])
+
     def apply_fields(aid, body, creating):
         sets, vals = [], []
+        cur = db().execute("SELECT entity, category FROM assets WHERE id=?", (aid,)).fetchone()
+        ent = resolve_entity(body, cur["category"] if cur else None)
+        has_entity = ent[0] if ent else (cur["entity"] if cur else None)
         for f in ASSET_FIELDS:
+            if f in ENTITY_ASSET_FIELDS and (ent or (has_entity and f in ("category", "entity_name"))):
+                continue  # the entity decides these once an asset has one
             if f in body:
                 v = body[f]
                 sets.append(f"{f}=?")
                 vals.append(None if v is None else str(v))
+        if ent:
+            for f, v in zip(ENTITY_ASSET_FIELDS, ent):
+                sets.append(f"{f}=?")
+                vals.append(v)
         for f in JSON_FIELDS:
             if f in body:
                 v = body[f]
@@ -361,16 +505,39 @@ def create_app(data_dir=None, token=None, protect_read=None):
         if sets:
             db().execute(f"UPDATE assets SET {', '.join(sets)} WHERE id=?", vals + [aid])
 
+    def next_id(code):
+        """<CODE>-<NNN> with NNN one above the highest numeric suffix already used for that code (legacy ids like TNK-017 count)."""
+        pref = re.sub(r"[^A-Za-z0-9._~-]", "", str(code).upper())
+        rx = re.compile("^" + re.escape(pref) + r"-(\d+)$")
+        top = 0
+        for (i,) in db().execute("SELECT id FROM assets WHERE id LIKE ?", (pref + "-%",)):
+            m = rx.match(i)
+            if m:
+                top = max(top, int(m.group(1)))
+        n = top + 1
+        while db().execute("SELECT 1 FROM assets WHERE id=?", (f"{pref}-{n:03d}",)).fetchone():
+            n += 1
+        return f"{pref}-{n:03d}"
+
     @app.post("/api/assets")
     def create_asset():
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return err("JSON object body required")
         aid = str(body.get("id") or "").strip()
+        con = db()
+        generated = False
+        if not aid:  # no id: the system makes <ENTITY>-<NNN>
+            try:
+                ent = resolve_entity(body)
+            except ValueError as e:
+                return err(str(e))
+            if not ent or not ent[0]:
+                return err("id or entity required (the id is generated from the entity code)")
+            aid, generated = next_id(ent[0]), True
         if not ID_RE.match(aid):
             return err("id must match " + ID_RE.pattern)
         mode = request.args.get("on_conflict", "error")
-        con = db()
         renamed_from = None
         exists = con.execute("SELECT 1 FROM assets WHERE id=?", (aid,)).fetchone()
         if exists:
@@ -399,7 +566,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
             con.rollback()
             return err(str(e))
         con.commit()
-        resp = jsonify(id=aid, created=True, renamed_from=renamed_from)
+        resp = jsonify(id=aid, created=True, renamed_from=renamed_from, generated=generated)
         resp.status_code = 201
         return resp
 
@@ -610,6 +777,64 @@ def create_app(data_dir=None, token=None, protect_read=None):
         con.commit()
         return jsonify({k: v for k, v in dict(con.execute("SELECT * FROM feedback WHERE id=?", (cur.lastrowid,)).fetchone()).items()}), 201
 
+    @app.get("/api/feedback")
+    def list_feedback():
+        """All feedback, newest first, with the asset it belongs to. ?status=open|done|wontfix  ?asset=ID  ?q=text"""
+        con = db()
+        where, args = [], []
+        st = request.args.get("status")
+        if st in FB_STATUSES:
+            where.append("COALESCE(f.status,'open')=?")
+            args.append(st)
+        if request.args.get("asset"):
+            where.append("f.asset_id=?")
+            args.append(request.args["asset"])
+        q = (request.args.get("q") or "").strip()
+        if q:
+            where.append("(f.text LIKE ? OR f.asset_id LIKE ? OR a.entity_name LIKE ?)")
+            args += [f"%{q}%"] * 3
+        thumbs = {}
+        for r in con.execute("SELECT asset_id, kind, MIN(id) id FROM files WHERE kind IN ('concept_image','model_image') GROUP BY asset_id, kind"):
+            thumbs.setdefault(r["asset_id"], {})[r["kind"]] = r["id"]
+        items = []
+        for r in con.execute(f"""SELECT f.*, COALESCE(f.status,'open') st, a.entity_name, a.name, a.description, a.generator
+                                 FROM feedback f JOIN assets a ON a.id=f.asset_id {'WHERE ' + ' AND '.join(where) if where else ''}
+                                 ORDER BY f.ts DESC, f.id DESC""", args):
+            d = {k: r[k] for k in r.keys() if k != "st"}
+            d["status"] = r["st"]
+            t = thumbs.get(r["asset_id"], {})
+            fid = t.get("concept_image") or t.get("model_image")
+            d["thumb"] = f"/thumb/{fid}" if fid else None
+            items.append(d)
+        counts = {r["status"]: r["n"] for r in con.execute("SELECT COALESCE(status,'open') status, COUNT(*) n FROM feedback GROUP BY 1")}
+        return jsonify(total=len(items), counts={k: counts.get(k, 0) for k in FB_STATUSES}, items=items)
+
+    @app.patch("/api/feedback/<int:fid>")
+    def patch_feedback(fid):
+        """Set the status (open = not worked in yet, done = worked into the asset, wontfix) and an optional note."""
+        body = request.get_json(silent=True) or {}
+        con = db()
+        r = con.execute("SELECT * FROM feedback WHERE id=?", (fid,)).fetchone()
+        if not r:
+            return err("not found", 404)
+        sets, vals = [], []
+        if "status" in body:
+            if body["status"] not in FB_STATUSES:
+                return err("status must be one of " + ", ".join(FB_STATUSES))
+            sets += ["status=?", "resolved_at=?"]
+            vals += [body["status"], None if body["status"] == "open" else now()]
+        if "note" in body:
+            sets.append("note=?")
+            vals.append(None if body["note"] in (None, "") else str(body["note"])[:2000])
+        if "text" in body and str(body["text"]).strip():
+            sets.append("text=?")
+            vals.append(str(body["text"]).strip()[:5000])
+        if sets:
+            con.execute(f"UPDATE feedback SET {', '.join(sets)} WHERE id=?", vals + [fid])
+        con.commit()
+        x = con.execute("SELECT * FROM feedback WHERE id=?", (fid,)).fetchone()
+        return jsonify({k: x[k] for k in x.keys()})
+
     @app.delete("/api/feedback/<int:fid>")
     def del_feedback(fid):
         con = db()
@@ -625,11 +850,53 @@ def create_app(data_dir=None, token=None, protect_read=None):
             d["site_url"] = f"/files/_c/{d['slug']}/{d['site_index']}"
         return d
 
+    def parse_date(v):
+        """unix seconds, or an ISO date/datetime (naive = server local time, 'Z' = UTC); empty clears."""
+        if v in (None, ""):
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        t = str(v).strip()
+        try:
+            return float(t)
+        except ValueError:
+            pass
+        return datetime.fromisoformat(t.replace("Z", "+00:00").replace(" ", "T", 1)).timestamp()
+
+    def slugify(title):
+        base = re.sub(r"[^a-z0-9]+", "-", (title or "").lower()).strip("-")[:60] or "collection"
+        slug, n = base, 2
+        while db().execute("SELECT 1 FROM collections WHERE slug=?", (slug,)).fetchone():
+            slug, n = f"{base}-{n}", n + 1
+        return slug
+
+    @app.post("/api/collections")
+    def create_collection():
+        """Create a collection without choosing a slug: {title, description, generator, game, source, date, assets}; the slug is made from the title."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not str(body.get("title") or "").strip():
+            return err("title required")
+        slug = slugify(body["title"])
+        body = {**body, "title": str(body["title"]).strip()}
+        body.setdefault("date", now())
+        con = db()
+        con.execute("INSERT INTO collections(slug,created_at,updated_at) VALUES(?,?,?)", (slug, now(), now()))
+        bad = apply_collection(slug, body)
+        if bad:
+            con.rollback()
+            return bad
+        con.commit()
+        out = get_collection(slug).get_json()
+        out["slug"] = slug
+        r = jsonify(out)
+        r.status_code = 201
+        return r
+
     @app.get("/api/collections")
     def list_collections():
         con = db()
         out = []
-        for r in con.execute("SELECT * FROM collections ORDER BY COALESCE(generator,'~'), title"):
+        for r in con.execute("SELECT * FROM collections ORDER BY COALESCE(date,0) DESC, title"):
             d = coll_row(r)
             d["asset_count"] = con.execute("SELECT COUNT(*) FROM collection_assets WHERE slug=?", (r["slug"],)).fetchone()[0]
             d["picture_count"] = con.execute("SELECT COUNT(*) FROM pictures WHERE slug=? AND kind!='download'", (r["slug"],)).fetchone()[0]
@@ -649,10 +916,10 @@ def create_app(data_dir=None, token=None, protect_read=None):
         if not r:
             return err("not found", 404)
         d = coll_row(r)
-        files, rat, fbn, cols = bulk_context()
+        files, rat, fbn, cols, fbo = bulk_context()
         ids = [x["asset_id"] for x in con.execute("SELECT asset_id FROM collection_assets WHERE slug=? ORDER BY position, asset_id", (slug,))]
         rows = {x["id"]: x for x in con.execute("SELECT * FROM assets WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)} if ids else {}
-        d["assets"] = [list_item(rows[i], files, rat, fbn, cols) for i in ids if i in rows]
+        d["assets"] = [list_item(rows[i], files, rat, fbn, cols, None, fbo) for i in ids if i in rows]
         pics = []
         for p in con.execute("SELECT * FROM pictures WHERE slug=? ORDER BY position, id", (slug,)):
             pd = {k: p[k] for k in p.keys()}
@@ -663,21 +930,20 @@ def create_app(data_dir=None, token=None, protect_read=None):
         d["pictures"] = pics
         return jsonify(d)
 
-    @app.route("/api/collections/<slug>", methods=["PUT", "PATCH"])
-    def put_collection(slug):
-        if not ID_RE.match(slug):
-            return err("slug must match " + ID_RE.pattern)
-        body = request.get_json(silent=True)
-        if not isinstance(body, dict):
-            return err("JSON object body required")
+    def apply_collection(slug, body):
+        """Write the fields of a collection (the row must exist). Returns an error response or None."""
         con = db()
-        if not con.execute("SELECT 1 FROM collections WHERE slug=?", (slug,)).fetchone():
-            con.execute("INSERT INTO collections(slug,created_at,updated_at) VALUES(?,?,?)", (slug, now(), now()))
         sets, vals = [], []
         for f in ("title", "description", "generator", "game", "source", "site_index"):
             if f in body:
                 sets.append(f"{f}=?")
                 vals.append(body[f])
+        if "date" in body:
+            try:
+                vals.append(parse_date(body["date"]))
+                sets.append("date=?")
+            except ValueError:
+                return err("date must be a unix time or an ISO date like 2026-12-11 or 2026-12-11T06:30")
         if "meta" in body:
             sets.append("meta=?")
             vals.append(json.dumps(body["meta"]))
@@ -687,6 +953,22 @@ def create_app(data_dir=None, token=None, protect_read=None):
         if "assets" in body:  # replace asset membership
             con.execute("DELETE FROM collection_assets WHERE slug=?", (slug,))
             add_assets(slug, body["assets"])
+        return None
+
+    @app.route("/api/collections/<slug>", methods=["PUT", "PATCH"])
+    def put_collection(slug):
+        if not ID_RE.match(slug):
+            return err("slug must match " + ID_RE.pattern)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return err("JSON object body required")
+        con = db()
+        if not con.execute("SELECT 1 FROM collections WHERE slug=?", (slug,)).fetchone():
+            con.execute("INSERT INTO collections(slug,created_at,updated_at,date) VALUES(?,?,?,?)", (slug, now(), now(), now()))
+        bad = apply_collection(slug, body)
+        if bad:
+            con.rollback()
+            return bad
         con.commit()
         return get_collection(slug)
 
