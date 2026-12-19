@@ -187,3 +187,45 @@ def test_entities_list_has_cover_and_count():
     assert items["Barracks"]["count"] == 2 and items["Barracks"]["cover"].startswith("/thumb/")
     assert items["Tank"]["count"] == 1 and items["Tank"]["cover"] is None
     assert c.get("/api/assets?entity=" + items["Barracks"]["code"]).get_json()["total"] == 2
+
+
+def test_pipeline_api(tmp_path):
+    ex = json.load(open(os.path.join(os.path.dirname(__file__), "..", "pipeline.example.json")))
+    c = client()
+    r = c.get("/api/pipeline")
+    assert r.status_code == 404 and "hint" in r.get_json()
+    assert c.get("/api/health").get_json()["features"] == ["pipeline"]
+    assert c.put("/api/pipeline", json=ex).status_code == 200
+    assert c.get("/api/pipeline").get_json() == ex            # round trip, loops included
+    assert c.get("/api/export").get_json()["pipeline"]["title"] == ex["title"]
+    # validation
+    bad = [[], {"stages": []}, {"stages": [{"id": "a", "title": "A"}, {"id": "a", "title": "B"}]},
+           {"stages": [{"id": "a b", "title": "A"}]}, {"stages": [{"id": "a"}]},
+           {"stages": [{"id": "a", "title": "A", "status": "weird"}]},
+           {"stages": [{"id": "a", "title": "A"}], "edges": [{"from": "a", "to": "zzz"}]},
+           {"stages": [{"id": "a", "title": "A", "links": [{"label": "x", "url": "javascript:alert(1)"}]}]},
+           {"stages": [{"id": "a", "title": "A", "inputs": "x"}]}]
+    for b in bad:
+        assert c.put("/api/pipeline", json=b).status_code == 400, b
+    assert c.put("/api/pipeline", data="not json", content_type="application/json").status_code == 400
+    assert c.get("/api/pipeline").get_json() == ex            # failed PUTs changed nothing
+    assert c.delete("/api/pipeline").status_code == 200 and c.get("/api/pipeline").status_code == 404
+
+
+def test_pipeline_needs_auth_and_login_wall():
+    ex = {"stages": [{"id": "a", "title": "A"}]}
+    c = client(token="secret")
+    assert c.put("/api/pipeline", json=ex).status_code == 401
+    assert c.delete("/api/pipeline").status_code == 401
+    assert c.put("/api/pipeline", json=ex, headers={"Authorization": "Bearer secret"}).status_code == 200
+    assert c.get("/api/pipeline").status_code == 200           # reading is open unless PROTECT_READ
+    os.environ["BASIC_USER"], os.environ["BASIC_PASS"] = "u", "p"
+    try:
+        w = client()
+    finally:
+        del os.environ["BASIC_USER"], os.environ["BASIC_PASS"]
+    assert w.get("/api/pipeline").status_code == 401
+    import base64
+    ok = {"Authorization": "Basic " + base64.b64encode(b"u:p").decode()}
+    assert w.put("/api/pipeline", json=ex, headers=ok).status_code == 200
+    assert w.get("/api/pipeline", headers=ok).get_json()["stages"][0]["id"] == "a"

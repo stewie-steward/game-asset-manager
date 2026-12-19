@@ -27,6 +27,32 @@ The overview groups by **category** (unit, vehicle, building ...), **entity**, *
 (has concept / 3D picture / 3D model / sprites / gifs), rating, feedback and free text.
 **Collections** are sets of assets and pictures that belong together: a generation run per generator, an asset demo page, an in-game context screenshot.
 
+## Pipeline tab
+
+The **Pipeline** tab draws how assets are made in *your* installation (diagram, then documentation per stage). The content is one JSON document, so every
+installation describes its own pipeline. It lives in `$DATA/pipeline.json` (or the file named by `PIPELINE_FILE`) and is read and replaced over the API:
+
+```sh
+python3 tools/gam_client.py --url https://assets.example.com --user NAME --password PW pipeline put pipeline.json     # or: pipeline get [file]
+curl -X PUT -H 'Content-Type: application/json' -u NAME:PW --data-binary @pipeline.json https://assets.example.com/api/pipeline
+```
+
+`GET /api/pipeline` returns the document (`404` with a hint when none is set), `PUT` validates and replaces it (`400` with the reason when invalid; needs the token or basic auth like every write), `DELETE` removes it. It is also part of `GET /api/export`. `GET /api/health` shows `version` and `features`, so you can tell whether a server runs a version with this tab. `pipeline.example.json` is a generic starting point.
+
+```json
+{ "title": "...", "description": "markdown", "updated": "2026-12-19",
+  "stages": [ { "id": "concept", "title": "Concept pictures", "summary": "one line shown in the box",
+      "kind": "generate | process | review | gate | manual | output", "status": "live | planned | optional | manual | deprecated",
+      "tool": "...", "runs_on": "...", "inputs": ["..."], "outputs": ["..."], "produces": ["concept_image", "model_glb", "sprite_sheet"],
+      "docs": "markdown: paragraphs, - lists, 1. lists, ### headings, ``` code, `code`, **bold**, [text](https://...)",
+      "links": [ { "label": "...", "url": "https://... | /path | #/route" } ] } ],
+  "edges": [ { "from": "check", "to": "model", "label": "fail: new seed" } ],
+  "sections": [ { "title": "Conventions", "body": "markdown" } ] }
+```
+
+Stage ids are unique (`[A-Za-z0-9._~-]`). `edges` is optional (default: the stages in order). Edges that point back to an earlier stage are drawn as dashed loops on the right, so retries and best-of-N loops are possible.
+Planned stages are drawn with a dashed frame. All text is escaped, links must be `http(s)`, relative or `#`. Maximum 200 stages, 512 KB.
+
 ## Run it
 
 ```sh
@@ -53,6 +79,7 @@ Environment variables:
 | `TOKEN` | empty | if set, every change (uploads, ratings, feedback) needs this token. Without it the app is open. |
 | `PROTECT_READ` | off | `1` = reading needs the token too (the browser asks once and keeps a cookie) |
 | `MAX_UPLOAD_MB` | `200` | largest single upload |
+| `PIPELINE_FILE` | `$DATA/pipeline.json` | where the pipeline document of the Pipeline tab is stored |
 
 If you host it on the internet, set `BASIC_USER`/`BASIC_PASS` (basic auth only protects you over HTTPS, so put it behind a TLS reverse proxy) or `TOKEN` (and `PROTECT_READ=1` for private assets) and put it behind HTTPS (a reverse proxy such as nginx or Caddy).
 Back up the data folder; `GET /api/export` returns all metadata as JSON.
@@ -95,6 +122,7 @@ All responses are JSON. Send the token as `Authorization: Bearer <token>` (or he
 | `GET /api/collections`, `GET /api/collections/<slug>`, `DELETE ...`, `DELETE /api/pictures/<id>` | read and delete |
 | `GET /files/<id>/<kind>/<name>`, `GET /thumb/<file id>?w=320` | file and thumbnail |
 | `GET /files/_c/<slug>/<path>` | collection files; a demo site `site/index.html` is served here and may reference asset files relatively (`../../../<id>/<kind>/<name>`) |
+| `GET/PUT/DELETE /api/pipeline` | the pipeline document of the Pipeline tab (see above) |
 | `GET /api/export` | everything as JSON |
 
 Sprite sheets are PNGs with one row per facing (0 = up, then clockwise) and one column per frame; the player reads

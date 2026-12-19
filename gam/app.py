@@ -68,6 +68,9 @@ CREATE INDEX IF NOT EXISTS i_fb_asset ON feedback(asset_id);
 """
 
 
+VERSION = "1.4.0"   # shown by /api/health so a deployment can be told apart from an older image
+
+
 def create_app(data_dir=None, token=None, protect_read=None):
     data_dir = os.path.abspath(data_dir or os.environ.get("DATA", "data"))
     token = token if token is not None else os.environ.get("TOKEN", "")
@@ -273,7 +276,7 @@ def create_app(data_dir=None, token=None, protect_read=None):
     @app.get("/api/health")
     def health():
         n = db().execute("SELECT COUNT(*) FROM assets").fetchone()[0]
-        return jsonify(ok=True, assets=n, thumbnails=Image is not None)
+        return jsonify(ok=True, assets=n, thumbnails=Image is not None, version=VERSION, features=["pipeline"])
 
     @app.get("/api/session")
     def session():
@@ -1096,10 +1099,110 @@ def create_app(data_dir=None, token=None, protect_read=None):
         return jsonify(ok=True)
 
     # ------------------------------------------------------------------- export
+    # ----------------------------------------------------------------- pipeline
+    # One JSON document describing how assets are made (stages, tools, order, loops). It lives in a file, not in SQLite,
+    # so it can be edited by hand or replaced over the API. Read on every request: several gunicorn workers share it.
+    pipeline_path = os.environ.get("PIPELINE_FILE") or os.path.join(data_dir, "pipeline.json")
+    STAGE_STATUS = ("live", "planned", "optional", "manual", "deprecated")
+    STAGE_KINDS = ("generate", "process", "review", "gate", "output", "manual")
+
+    def read_pipeline():
+        try:
+            with open(pipeline_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:
+            return None
+        except ValueError:
+            return None
+
+    def check_pipeline(doc):
+        """Return an error message, or None when the document is usable."""
+        if not isinstance(doc, dict):
+            return "the body must be a JSON object"
+        for k in ("title", "description", "updated"):
+            if k in doc and not isinstance(doc[k], str):
+                return f"{k} must be a string"
+        stages = doc.get("stages")
+        if not isinstance(stages, list) or not stages:
+            return "stages must be a non-empty list"
+        if len(stages) > 200:
+            return "too many stages (max 200)"
+        ids = set()
+        for i, st in enumerate(stages):
+            if not isinstance(st, dict):
+                return f"stages[{i}] must be an object"
+            sid = st.get("id")
+            if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._~-]{0,63}", sid):
+                return f"stages[{i}].id must match [A-Za-z0-9][A-Za-z0-9._~-]* (max 64 characters)"
+            if sid in ids:
+                return f"duplicate stage id {sid}"
+            ids.add(sid)
+            if not isinstance(st.get("title"), str) or not st["title"].strip():
+                return f"stage {sid}: title is required"
+            for k in ("summary", "tool", "runs_on", "docs", "phase"):
+                if k in st and not isinstance(st[k], str):
+                    return f"stage {sid}: {k} must be a string"
+            if "status" in st and st["status"] not in STAGE_STATUS:
+                return f"stage {sid}: status must be one of {', '.join(STAGE_STATUS)}"
+            if "kind" in st and st["kind"] not in STAGE_KINDS:
+                return f"stage {sid}: kind must be one of {', '.join(STAGE_KINDS)}"
+            for k in ("inputs", "outputs", "produces", "tags"):
+                if k in st and not (isinstance(st[k], list) and all(isinstance(x, str) for x in st[k])):
+                    return f"stage {sid}: {k} must be a list of strings"
+            for ln in st.get("links", []) if isinstance(st.get("links", []), list) else [None]:
+                if not isinstance(ln, dict) or not isinstance(ln.get("url"), str) or not re.match(r"(https?://|/|#)", ln["url"]):
+                    return f"stage {sid}: links must be a list of {{label, url}} with an http(s), relative or # url"
+        edges = doc.get("edges")
+        if edges is not None:
+            if not isinstance(edges, list) or len(edges) > 1000:
+                return "edges must be a list (max 1000)"
+            for i, e in enumerate(edges):
+                if not isinstance(e, dict) or e.get("from") not in ids or e.get("to") not in ids:
+                    return f"edges[{i}]: from and to must be existing stage ids"
+                if "label" in e and not isinstance(e["label"], str):
+                    return f"edges[{i}].label must be a string"
+        sections = doc.get("sections", [])
+        if not isinstance(sections, list) or not all(isinstance(x, dict) and isinstance(x.get("title", ""), str) and isinstance(x.get("body", ""), str) for x in sections):
+            return "sections must be a list of {title, body}"
+        return None
+
+    @app.get("/api/pipeline")
+    def get_pipeline():
+        doc = read_pipeline()
+        if doc is None:
+            return err("no pipeline configured", 404, hint="PUT /api/pipeline with a JSON document (see pipeline.example.json and the README)")
+        return jsonify(doc)
+
+    @app.put("/api/pipeline")
+    def put_pipeline():
+        doc = request.get_json(silent=True)
+        if doc is None:
+            return err("the body must be JSON")
+        msg = check_pipeline(doc)
+        if msg:
+            return err(msg)
+        raw = json.dumps(doc, ensure_ascii=False, indent=2)
+        if len(raw.encode()) > 512 * 1024:
+            return err("pipeline document too large (max 512 KB)", 413)
+        os.makedirs(os.path.dirname(os.path.abspath(pipeline_path)), exist_ok=True)
+        tmp = f"{pipeline_path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(raw)
+        os.replace(tmp, pipeline_path)
+        return jsonify(ok=True, stages=len(doc["stages"]))
+
+    @app.delete("/api/pipeline")
+    def delete_pipeline():
+        try:
+            os.remove(pipeline_path)
+        except FileNotFoundError:
+            return err("no pipeline configured", 404)
+        return jsonify(ok=True)
+
     @app.get("/api/export")
     def export():
         con = db()
-        out = {"assets": [], "collections": []}
+        out = {"assets": [], "collections": [], "pipeline": read_pipeline()}
         for r in con.execute("SELECT id FROM assets ORDER BY id"):
             out["assets"].append(full_asset(r["id"]))
         for r in con.execute("SELECT slug FROM collections ORDER BY slug"):
