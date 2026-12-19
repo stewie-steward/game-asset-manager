@@ -604,10 +604,132 @@ async function pageCollectionForm(my, slug) {
   };
 }
 
+
+/* ---------- pipeline (diagram + documentation from /api/pipeline) ---------- */
+function mdInline(t) {
+  return t.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/\[([^\]]+)\]\(((?:https?:\/\/|\/|#)[^\s)]*)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+}
+/* tiny markdown subset (paragraphs, -, 1., ###, fenced code, `code`, **bold**, [t](url)); everything is escaped first */
+function md(src) {
+  const lines = esc(src || "").split("\n"); const out = []; let list = null, code = null, para = [];
+  const flushP = () => { if (para.length) { out.push("<p>" + mdInline(para.join(" ")) + "</p>"); para = []; } };
+  const flushL = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const l of lines) {
+    if (code !== null) { if (/^```/.test(l)) { out.push("<pre>" + code.join("\n") + "</pre>"); code = null; } else code.push(l); continue; }
+    if (/^```/.test(l)) { flushP(); flushL(); code = []; continue; }
+    let m;
+    if (!l.trim()) { flushP(); flushL(); }
+    else if ((m = l.match(/^\s*[-*] (.*)/))) { flushP(); if (list !== "ul") { flushL(); out.push("<ul>"); list = "ul"; } out.push("<li>" + mdInline(m[1]) + "</li>"); }
+    else if ((m = l.match(/^\s*\d+\. (.*)/))) { flushP(); if (list !== "ol") { flushL(); out.push("<ol>"); list = "ol"; } out.push("<li>" + mdInline(m[1]) + "</li>"); }
+    else if ((m = l.match(/^#{1,4} (.*)/))) { flushP(); flushL(); out.push("<h4>" + mdInline(m[1]) + "</h4>"); }
+    else { flushL(); para.push(l.trim()); }
+  }
+  if (code) out.push("<pre>" + code.join("\n") + "</pre>");
+  flushP(); flushL();
+  return out.join("");
+}
+
+/* layered top-to-bottom layout; back edges (loops) are found by DFS and drawn on the right */
+function pipelineLayout(doc) {
+  const st = doc.stages, byId = new Map(st.map((x, i) => [x.id, i]));
+  let edges = Array.isArray(doc.edges) ? doc.edges.filter((e) => byId.has(e.from) && byId.has(e.to) && e.from !== e.to) : st.slice(1).map((x, i) => ({ from: st[i].id, to: x.id }));
+  const adj = st.map(() => []); edges.forEach((e, k) => adj[byId.get(e.from)].push([byId.get(e.to), k]));
+  const back = new Set(), state = st.map(() => 0);
+  const dfs = (u) => { state[u] = 1; for (const [v, k] of adj[u]) { if (state[v] === 1) back.add(k); else if (state[v] === 0) dfs(v); } state[u] = 2; };
+  const hasIn = new Set(edges.map((e) => e.to));
+  st.forEach((x, i) => { if (!hasIn.has(x.id) && state[i] === 0) dfs(i); });
+  st.forEach((x, i) => { if (state[i] === 0) dfs(i); });
+  const fwd = edges.map((e, k) => [byId.get(e.from), byId.get(e.to), k]).filter((x) => !back.has(x[2]));
+  const layer = st.map(() => 0);
+  for (let it = 0; it < st.length; it++) { let ch = false; for (const [a, b] of fwd) if (layer[b] < layer[a] + 1) { layer[b] = layer[a] + 1; ch = true; } if (!ch) break; }
+  const rows = []; st.forEach((x, i) => { (rows[layer[i]] = rows[layer[i]] || []).push(i); });
+  return { edges, back, rows: rows.filter(Boolean), layer };
+}
+
+function pipelineSvg(doc) {
+  const L = pipelineLayout(doc), NW = 220, NH = 62, GX = 36, GY = 54, PAD = 20;
+  const rows = L.rows, maxN = Math.max(...rows.map((r) => r.length)), W = maxN * (NW + GX) - GX + PAD * 2;
+  const span = (e) => L.layer[idx.get(e.to)] - L.layer[idx.get(e.from)];
+  const idx = new Map(doc.stages.map((x, i) => [x.id, i]));
+  const nBack = L.edges.filter((e, k) => L.back.has(k)).length, RM = nBack ? 40 + nBack * 24 : 10;
+  const nLong = L.edges.filter((e, k) => !L.back.has(k) && span(e) > 1).length, LM = nLong ? 30 + nLong * 24 : 0;
+  const pos = new Map();
+  rows.forEach((r, ri) => { const w = r.length * (NW + GX) - GX, x0 = PAD + (W - PAD * 2 - w) / 2; r.forEach((i, ci) => pos.set(doc.stages[i].id, { x: x0 + ci * (NW + GX), y: PAD + ri * (NH + GY) })); });
+  const H = PAD * 2 + rows.length * (NH + GY) - GY, short = (t, n) => { t = String(t || ""); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  const labelBox = (x, y, t) => t ? `<rect class="pl-bg" x="${x - t.length * 3.2 - 4}" y="${y - 9}" width="${t.length * 6.4 + 8}" height="16" rx="4"/><text class="pl-lab" x="${x}" y="${y + 3}" text-anchor="middle">${esc(t)}</text>` : "";
+  let paths = "", bi = 0, li = 0;
+  L.edges.forEach((e, k) => {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (L.back.has(k)) {
+      const xr = W - PAD + 22 + (bi++) * 24, sx = a.x + NW, sy = a.y + NH / 2, tx = b.x + NW, ty = b.y + NH / 2;
+      paths += `<path class="pl-edge back" marker-end="url(#pl-arr)" d="M${sx},${sy} C${xr},${sy} ${xr},${ty} ${tx},${ty}"/>` + labelBox(xr - 2, (sy + ty) / 2, e.label || "");
+    } else if (span(e) > 1) {        // skips a stage: route around the left side so it does not run through the boxes in between
+      const xl = PAD - 22 - (li++) * 24, sx = a.x, sy = a.y + NH / 2, tx = b.x, ty = b.y + NH / 2;
+      paths += `<path class="pl-edge long" marker-end="url(#pl-arr)" d="M${sx},${sy} C${xl},${sy} ${xl},${ty} ${tx},${ty}"/>` + labelBox(xl + 2, (sy + ty) / 2, e.label || "");
+    } else {
+      const sx = a.x + NW / 2, sy = a.y + NH, tx = b.x + NW / 2, ty = b.y, my = (sy + ty) / 2;
+      paths += `<path class="pl-edge" marker-end="url(#pl-arr)" d="M${sx},${sy} C${sx},${my} ${tx},${my} ${tx},${ty}"/>` + labelBox((sx + tx) / 2 + (sx === tx ? 0 : 0), my, e.label || "");
+    }
+  });
+  let nodes = "";
+  const ord = new Map(rows.flat().map((si, n) => [doc.stages[si].id, n + 1]));
+  doc.stages.forEach((x) => {
+    const p = pos.get(x.id); if (!p) return;
+    nodes += `<g class="pl-node kind-${esc(x.kind || "process")} st-${esc(x.status || "live")}" data-stage="${esc(x.id)}" transform="translate(${p.x},${p.y})" tabindex="0" role="link" aria-label="${esc(x.title)}">
+      <rect width="${NW}" height="${NH}" rx="10"/><text class="pl-num" x="12" y="21">${ord.get(x.id)}</text>
+      <text class="pl-t" x="34" y="21">${esc(short(x.title, 26))}</text>
+      <text class="pl-s" x="12" y="40">${esc(short(x.summary || x.tool || "", 36))}</text>
+      <text class="pl-s2" x="12" y="55">${esc(short([x.status && x.status !== "live" ? x.status : "", x.runs_on].filter(Boolean).join(" · "), 38))}</text></g>`;
+  });
+  return `<svg class="pl-svg" viewBox="${-LM} 0 ${W + RM + LM} ${H}" style="min-width:${Math.min(W + RM + LM, 560)}px" role="img" aria-label="Pipeline diagram">
+    <defs><marker id="pl-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="pl-arrow"/></marker></defs>${paths}${nodes}</svg>`;
+}
+
+async function pagePipeline(my) {
+  setNav("pipeline");
+  let doc = null, missing = false;
+  try { doc = await api("/api/pipeline"); } catch (e) { if (/no pipeline/i.test(e.message)) missing = true; else throw e; }
+  if (my !== ROUTE_SEQ) return;
+  if (missing || !doc) {
+    $app.innerHTML = `<div class="bar"><b>Pipeline</b></div><section class="box"><h3>No pipeline configured yet</h3>
+      <p>This tab draws the asset pipeline of this installation from a JSON document. Upload one with
+      <code>curl -X PUT -H 'Content-Type: application/json' --data-binary @pipeline.json $URL/api/pipeline</code>
+      (or <code>tools/gam_client.py pipeline put pipeline.json</code>), or place it at <code>$DATA/pipeline.json</code>.
+      A generic example is <code>pipeline.example.json</code> in the repository; the schema is in the README.</p></section>`;
+    return;
+  }
+  const kinds = [["generate", "generate"], ["process", "process"], ["review", "automatic check"], ["gate", "decision"], ["manual", "manual"], ["output", "delivery"]];
+  const stages = pipelineLayout(doc).rows.flat().map((i) => doc.stages[i]);   // same order as the numbers in the diagram
+  const chips = (a) => (a || []).map((x) => `<span class="badge">${esc(x)}</span>`).join(" ");
+  const card = (x, i) => `<section class="box pl-card" id="st-${esc(x.id)}" data-card="${esc(x.id)}">
+    <h3><span class="pl-badge kind-${esc(x.kind || "process")}">${i + 1}</span> ${esc(x.title)}
+      ${x.status && x.status !== "live" ? `<span class="badge pl-status st-${esc(x.status)}">${esc(x.status)}</span>` : ""}</h3>
+    ${x.summary ? `<p class="pl-sum">${mdInline(esc(x.summary))}</p>` : ""}
+    <dl class="kv">${x.tool ? `<dt>Tool</dt><dd>${esc(x.tool)}</dd>` : ""}${x.runs_on ? `<dt>Runs on</dt><dd>${esc(x.runs_on)}</dd>` : ""}
+      ${(x.inputs || []).length ? `<dt>Input</dt><dd>${chips(x.inputs)}</dd>` : ""}${(x.outputs || []).length ? `<dt>Output</dt><dd>${chips(x.outputs)}</dd>` : ""}
+      ${(x.produces || []).length ? `<dt>Ends up in the manager as</dt><dd>${chips(x.produces)}</dd>` : ""}</dl>
+    ${x.docs ? `<div class="pl-docs">${md(x.docs)}</div>` : ""}
+    ${(x.links || []).length ? `<p>${x.links.map((l) => `<a href="${esc(l.url)}"${/^#/.test(l.url) ? "" : ' target="_blank" rel="noopener"'}>${esc(l.label || l.url)}</a>`).join(" · ")}</p>` : ""}</section>`;
+  $app.innerHTML = `<div class="bar"><b>${esc(doc.title || "Pipeline")}</b><span class="small">${stages.length} stages${doc.updated ? " · updated " + esc(doc.updated) : ""} · <a href="/api/pipeline" target="_blank">JSON</a></span></div>
+    ${doc.description ? `<div class="pl-desc">${md(doc.description)}</div>` : ""}
+    <div class="pl-legend">${kinds.map(([k, l]) => `<span><i class="pl-sw kind-${k}"></i>${l}</span>`).join("")}<span><i class="pl-sw planned"></i>planned</span><span><i class="pl-loop"></i>loop / retry</span></div>
+    <div class="pl-wrap">${pipelineSvg(doc)}</div>
+    <h2 class="group">Stages <small>click a box in the diagram to jump here</small></h2><div class="layout">${stages.map(card).join("")}</div>
+    ${(doc.sections || []).map((x) => `<h2 class="group">${esc(x.title)}</h2><section class="box pl-docs">${md(x.body)}</section>`).join("")}`;
+  const jump = (id) => {
+    const el = document.getElementById("st-" + id); if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600);
+  };
+  $app.onclick = (e) => { const n = e.target.closest("[data-stage]"); if (n) jump(n.dataset.stage); };
+  $app.onkeydown = (e) => { if (e.key === "Enter") { const n = e.target.closest && e.target.closest("[data-stage]"); if (n) jump(n.dataset.stage); } };
+  restoreScroll();
+}
+
 /* ---------- router ---------- */
 async function route(keepScroll) {
   const my = ++ROUTE_SEQ;
-  $app.onclick = null; $app.onchange = null; FB_AFTER = null;
+  $app.onclick = null; $app.onchange = null; $app.onkeydown = null; FB_AFTER = null;
   const back = !PUSHING && keepScroll !== true;      // Back/Forward (or a typed hash): return to the saved position
   PUSHING = false;
   trackHistory();
@@ -627,6 +749,7 @@ async function route(keepScroll) {
     else if (m[0] === "entities") await pageEntities(my);
     else if (m[0] === "entity" && m[1]) await pageEntity(my, m[1]);
     else if (m[0] === "feedback") await pageFeedback(my);
+    else if (m[0] === "pipeline") await pagePipeline(my);
     else await pageAssets(my);
   } catch (e) { if (my === ROUTE_SEQ) $app.innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; }
   if (my === ROUTE_SEQ) { if (RESTORE_Y) window.scrollTo(0, RESTORE_Y); RESTORE_Y = null; }

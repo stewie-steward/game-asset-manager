@@ -3,6 +3,8 @@
 
   gam_client.py --url http://host:8850 [--token T] import manifest.json [--on-conflict update|skip|rename|error] [--workers 6] [--resume]
   gam_client.py --url ... ping
+  gam_client.py --url ... pipeline put pipeline.json      (set the pipeline shown in the Pipeline tab, schema: see README)
+  gam_client.py --url ... pipeline get [out.json]         (read it back; prints to stdout without a file name)
 
 If the server has the basic auth login wall: --user NAME --password PW (or BASIC_USER / BASIC_PASS).
 The token can also come from the TOKEN environment variable or a file given with --token-file.
@@ -173,6 +175,9 @@ def main():
     ap.add_argument("--password", default=os.environ.get("BASIC_PASS", ""))
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("ping")
+    pl = sub.add_parser("pipeline")
+    pl.add_argument("action", choices=["put", "get"])
+    pl.add_argument("file", nargs="?")
     im = sub.add_parser("import")
     im.add_argument("manifest")
     im.add_argument("--on-conflict", default="error", choices=["error", "update", "skip", "rename"])
@@ -186,6 +191,24 @@ def main():
     if a.cmd == "ping":
         print(c.req("GET", "/api/health"))
         print(c.req("GET", "/api/session"))   # behind the login wall this proves the credentials work
+    elif a.cmd == "pipeline":
+        if a.action == "put":
+            if not a.file:
+                sys.exit("pipeline put needs a JSON file")
+            with open(a.file, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            st, r = c.req("PUT", "/api/pipeline", doc)
+            print(st, r)
+            sys.exit(0 if st == 200 else 1)
+        st, r = c.req("GET", "/api/pipeline")
+        if st != 200:
+            sys.exit(f"{st} {r}")
+        text = json.dumps(r, ensure_ascii=False, indent=2)
+        if a.file:
+            with open(a.file, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        else:
+            print(text)
     else:
         do_import(c, a.manifest, a.on_conflict, a.workers, a.resume)
 

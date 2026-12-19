@@ -1,0 +1,64 @@
+{
+  "title": "Asset pipeline",
+  "description": "How an asset gets from an idea to a finished sprite or model in this project. Replace this example with your own stages: `PUT /api/pipeline`, or put the file at `$DATA/pipeline.json`.",
+  "updated": "2026-01-01",
+  "stages": [
+    {
+      "id": "brief", "title": "Brief", "kind": "manual", "status": "live",
+      "summary": "Describe the entity and the look.",
+      "tool": "Text editor",
+      "outputs": ["description", "concept prompt"],
+      "docs": "Write what the asset is and which **style rules** apply (palette, camera angle, silhouette).\n\n- one entity per brief\n- reuse the prompt block of the style guide"
+    },
+    {
+      "id": "concept", "title": "Concept pictures", "kind": "generate", "status": "live",
+      "summary": "Several variants per brief.",
+      "tool": "image model of your choice", "runs_on": "GPU machine",
+      "inputs": ["concept prompt"], "outputs": ["concept pictures"], "produces": ["concept_image"],
+      "docs": "Generate 4 to 8 variants with different seeds. Keep the seed and the prompt in the asset (`seed`, `concept_prompt`)."
+    },
+    {
+      "id": "pick", "title": "Pick", "kind": "gate", "status": "live",
+      "summary": "Rate in the manager, pick favourites.",
+      "tool": "Game Asset Manager",
+      "docs": "Vote with the stars, leave feedback. Only the picks continue.",
+      "links": [{"label": "Overview", "url": "#/"}]
+    },
+    {
+      "id": "model", "title": "3D model", "kind": "generate", "status": "live",
+      "summary": "Image to 3D mesh.",
+      "tool": "image-to-3D model", "runs_on": "GPU machine",
+      "inputs": ["picked concept"], "outputs": ["mesh (GLB)", "iso pictures"], "produces": ["model_glb", "model_image"]
+    },
+    {
+      "id": "check", "title": "Automatic checks", "kind": "review", "status": "live",
+      "summary": "Mesh and colour checks; failures go back to the model stage.",
+      "tool": "script",
+      "docs": "- floating parts\n- colour distance to the style palette\n- missing thin parts"
+    },
+    {
+      "id": "sprites", "title": "Sprites", "kind": "process", "status": "live",
+      "summary": "Render facings and animation frames.",
+      "tool": "Blender (headless)",
+      "inputs": ["mesh (GLB)"], "outputs": ["sprite sheets", "gifs"], "produces": ["sprite_sheet", "gif"]
+    },
+    {
+      "id": "publish", "title": "Upload to the manager", "kind": "output", "status": "live",
+      "summary": "Everything goes in over the HTTP API.",
+      "tool": "tools/gam_client.py",
+      "links": [{"label": "API documentation", "url": "https://github.com/stewie-steward/game-asset-manager#api"}]
+    }
+  ],
+  "edges": [
+    {"from": "brief", "to": "concept"},
+    {"from": "concept", "to": "pick"},
+    {"from": "pick", "to": "model"},
+    {"from": "model", "to": "check"},
+    {"from": "check", "to": "sprites", "label": "pass"},
+    {"from": "check", "to": "model", "label": "fail: new seed"},
+    {"from": "sprites", "to": "publish"}
+  ],
+  "sections": [
+    {"title": "Conventions", "body": "- ids are `<ENTITY CODE>-<NNN>`\n- QA results go into asset tags, not into feedback"}
+  ]
+}
