@@ -118,7 +118,14 @@ def open_database(db_path, data_dir):
     c = sqlite3.connect(db_path, timeout=120, isolation_level=None)
     after = None
     try:
-        c.execute("PRAGMA journal_mode=WAL")
+        for attempt in range(120):   # switching the journal mode needs a moment without other writers (another worker may be migrating)
+            try:
+                c.execute("PRAGMA journal_mode=WAL")
+                break
+            except sqlite3.OperationalError:
+                if attempt == 119:
+                    raise
+                time.sleep(0.5)
         if c.execute("PRAGMA user_version").fetchone()[0] >= SCHEMA_VERSION:
             return
         c.execute("BEGIN IMMEDIATE")
