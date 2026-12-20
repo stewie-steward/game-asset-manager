@@ -7,25 +7,42 @@ data folder (SQLite database plus plain files) and filled through an HTTP API, s
 - Backend: Python 3, Flask, SQLite (stdlib `sqlite3`). Pillow is optional and only makes thumbnails.
 - Front end: one static page, vanilla JS, no build step. The 3D viewer is Google's `<model-viewer>` (Apache-2.0, vendored in `gam/static/vendor/`).
 
+## Data model (2.0)
+
+```
+Entity        one game object (Tank): name, category, description/brief, role, games, animation spec as text
+ └ Variant    one design direction: concept picture + prompt/seed/generator (id like TNK-M2). status explore | picked | in build | released | rejected
+    └ Build   one pipeline run of that variant (b1, b2, ...): pipeline version, config snapshot (team tint ...), status running | done | failed
+       └ Stage output   what one stage of the Pipeline tab produced in that build: status pass | flag | fail | pending | skipped,
+                        gate details (flags, scores as JSON), a note, and files (candidate pictures, model sheet, GLB, sprite sheets, QA report ...)
+    └ Asset   the RELEASED sprite set of one build for one game; id `<variant>-b<n>[-<game>]` (e.g. `TNK-M2-b1-col-strat`). It is a view of the build's
+              sprite/GIF/GLB files plus its own in-game pictures; only released builds are assets.
+Board         a curated set of variants and pictures for review (1.x called it collection). No structural role.
+```
+
+Ratings (5 stars, one vote per voter name) and feedback belong to the **variant**; feedback can also point at one stage output ("comment on this output").
+Stage ids are the ids of the Pipeline tab (`concept`, `sheet`, `mesh`, `compare`, `sprites`, `qa` ...); the server accepts other ids with a warning.
+Variant ids and asset ids share one namespace (creating either checks the other).
+
 ## What it shows
 
-| Field | Where |
-|---|---|
-| Unique id (`TNK-M2`), name, entity, category, generator, style, seed, tags, games | asset header |
-| Concept prompt and concept picture | asset page |
-| 3D model prompt or method, 3D pictures (iso views), 3D viewer (GLB) | asset page |
-| Sprite sheets plus an animated player (team, animation, facing) | asset page |
-| Animation GIFs | asset page |
-| Collections the asset is in and the collection pictures that show it | asset page |
-| Rating (5 stars, one vote per voter name) and feedback with a status (open / worked in / won't do) | asset page, overview cards, **Feedback** list |
+- **Entities** (home): cards with cover, variant count, released count. **Entity page**: brief, animation spec, usage per game, then a grid *variants x pipeline stages*
+  (Kitsu style): every cell is a thumbnail of what the stage produced, framed in the colour of its gate result; a build selector per row; explore/rejected variants are hidden unless ticked.
+- **Variant page**: concept and prompt, rating, status, build selector with **side-by-side compare** (b1 vs b3), the **stage timeline** (each stage with its gate flags and
+  scores, candidate pictures with scores, model sheet, mesh seeds, GLB viewer, sprite player, QA report), a comment link per stage output, release button, boards, feedback.
+- **Asset page**: the released sprite set with the player (team, clip, facing), GIFs, GLB viewer, iso pictures, in-game pictures.
+- **Explore**: every variant, grouped and filtered (entity, status, generator, board, stage + gate result, rating, feedback, text), cards or rows with clickable stars.
+- **Boards**, **Feedback** (all feedback newest first, status open / worked in / won't do, optional note), **Pipeline** (every stage box shows how many outputs exist and links to the list of them).
+- Everything can be created in the app: **+ New entity**, **+ New variant** (entity and category with autocomplete or new; the id is generated `<ENTITY CODE>-<NNN>`), **+ New board**, edit forms.
 
-Everything can also be created in the app: **+ New asset** (description, entity and category with autocomplete or a new one, concept prompt, optional
-picture; the id is generated as `<ENTITY CODE>-<NNN>`), **+ New collection** (title, date, generator, game; then add assets with the picker or from an asset page, upload pictures),
-**Edit** on assets and collections. **Feedback** (top bar) lists all feedback newest first; set each entry to *Worked in* once it is in the asset.
+## Upgrading from 1.x
 
-The overview groups by **category** (unit, vehicle, building ...), **entity**, **generator**, **source** or **collection**, and filters by stage
-(has concept / 3D picture / 3D model / sprites / gifs), rating, feedback and free text.
-**Collections** are sets of assets and pictures that belong together: a generation run per generator, an asset demo page, an in-game context screenshot.
+Start the 2.0 image on a 1.x data folder and it migrates itself in one transaction at start (several gunicorn workers are safe): a backup of the old database goes to `<DATA>/backups/`,
+**nothing is deleted**. Every 1.x asset becomes a variant with the same id (ratings, feedback, boards and board pictures keep pointing at it); its concept pictures stay on the variant,
+everything else it had (3D model, sprites, GIFs, iso pictures) moves into a "legacy" build `b1` with stage outputs `mesh` / `sprites` and a released asset `<id>-b1`; files are moved with hard links
+and the old `assets/` tree is removed only after the commit. Collections became boards (`/api/collections` still works), the entity of an asset is a table row (an asset without one gets a code from its id).
+To clean a database afterwards (not run automatically): `python -m gam.admin keep-only --board SLUG [--data DIR] [--yes]` keeps only the variants on one board with their concept picture, ratings and
+feedback and deletes everything else (variants, builds, assets, boards, files, thumbnails; it takes a backup first and prints a dry run without `--yes`).
 
 ## Pipeline tab
 
@@ -71,7 +88,7 @@ Environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATA` | `./data` | data folder (`gam.sqlite`, `assets/`, `collections/`, `thumbs/`) |
+| `DATA` | `./data` | data folder (`gam.sqlite`, `files/`, `collections/` (board pictures), `thumbs/`, `backups/`) |
 | `PORT` | `8850` | listening port (dev server and Docker image). In Docker keep it and map the port from outside, e.g. `-p 80:8850` |
 | `HOST` | `0.0.0.0` | bind address (only for `python -m gam.app`; the Docker image always binds all interfaces) |
 | `BASIC_USER`, `BASIC_PASS` | empty | set **both** to put a login wall (HTTP basic auth) in front of the whole site: pages, files, thumbnails and API. The browser asks once. `/api/health` stays open for health checks. API clients use `curl -u user:pass`. Without them the app is open. |
@@ -95,7 +112,7 @@ docker run -d --name gam -p 8850:8850 -v gam_data:/data \
 
 Compose or swarm: copy `stack.example.yml`, set `BASIC_USER` / `BASIC_PASS` in the environment (or an env file), then `docker compose -f stack.example.yml up -d` or `docker stack deploy -c stack.example.yml gam`.
 To use another host port map it (`-p 80:8850`); leave the container's `PORT` alone. Run exactly **one replica** (SQLite on one volume). Everything lives in the volume `/data` (database and all files): back it up. TLS is the reverse proxy's job.
-Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`assets/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as root, so bind mounts need no permission changes.
+Moving an existing installation (keeps ratings, feedback, entities, in-app edits, which a manifest re-import would not): stop the old app, make a consistent copy of the database with `sqlite3 gam.sqlite ".backup copy.sqlite"`, then copy the data folder (`files/`, `collections/`, with the database as `gam.sqlite`) into the volume mounted at `/data`. The container runs as root, so bind mounts need no permission changes.
 Fill a fresh instance from anywhere over HTTP, no file access needed: `URL=https://assets.example.com BASIC_USER=stefan BASIC_PASS=... python3 tools/gam_client.py import manifest.json` (`ping` checks the login).
 
 ## API
@@ -104,24 +121,29 @@ All responses are JSON. Send the token as `Authorization: Bearer <token>` (or he
 
 | Call | Purpose |
 |---|---|
-| `GET /api/health`, `GET /api/meta` | liveness; filter values (generators, categories, entities with counts, collections, feedback counts) |
-| `GET /api/assets?q=&category=&entity=&generator=&source=&collection=&has=concept\|model_image\|3d\|sprites\|gif&min_rating=&unrated=1&with_feedback=1\|open&sort=id\|rating\|newest` | list |
-| `POST /api/assets` `{id, name, description, entity, entity_name, category, generator, style, seed, concept_prompt, model_prompt, model_method, tags[], games[], meta{}, ...}` | create. **Without `id` the server generates `<ENTITY CODE>-<NNN>`** (needs `entity` or `entity_name`). Id taken: `409`, or `?on_conflict=update\|skip\|rename` (rename stores `<id>-v2` and keeps `original_code`) |
-| `GET /api/entities`, `PUT /api/entities/<code>` `{name, category}`, `POST /api/entities/<code>/merge` `{into, variant}`, `DELETE ...` | entities are the game objects (Barracks, Tank). An asset's `entity_name` and `category` always come from its entity; an unknown entity is created on first use (code from `entity`, else derived from `entity_name`). Rename/category change propagates to all its assets; merge moves assets (ids never change, `meta.original_entity` keeps the old code) |
-| `GET/PUT/PATCH/DELETE /api/assets/<id>` | read, upsert/update fields, delete (with its files) |
-| `PUT /api/assets/<id>/files/<kind>/<name>?label=&sort=&meta={json}` (raw body) or `POST /api/assets/<id>/files` (multipart: `file`, `kind`, `label`, `meta`) | upload a file. `kind` is `concept_image`, `model_image`, `model_glb`, `sprite_sheet`, `sprite_atlas`, `gif` or `other`. Same name replaces. |
+| `GET /api/health`, `GET /api/meta` | liveness (`version`, `features`: `pipeline`, `builds`, counts); filter values, entities with counts, boards, feedback counts, per-stage output counts |
+| `GET /api/entities`, `GET /api/entities/<code>`, `PUT /api/entities/<code>` `{name, category, description, role, games[], anim_spec}`, `POST /api/entities/<code>/merge` `{into}`, `DELETE ...` | entities (game objects). `GET <code>` returns its variants with the build/stage summary used by the grid and the usage per game |
+| `GET /api/variants?q=&entity=&category=&generator=&status=&board=&stage=&stage_status=&has=build\|asset&min_rating=&unrated=1&with_feedback=1\|open&hide_inactive=1&sort=id\|rating\|newest` | list variants |
+| `POST /api/variants` `{id, entity, entity_name, category, description, generator, style, seed, concept_prompt, status, parent, tags[], games[], meta{}, ...}` | create. **Without `id` the server generates `<ENTITY CODE>-<NNN>`**. Id taken: `409`, or `?on_conflict=update\|skip\|rename` |
+| `GET/PUT/PATCH/DELETE /api/variants/<id>` | read (with files, ratings, feedback, builds with all stage outputs, boards, released assets), upsert/update, delete |
+| `PUT /api/variants/<id>/files/<kind>/<name>?label=&sort=&meta={json}` (raw body) or `POST /api/variants/<id>/files` (multipart) | upload a file of the variant (the concept picture is kind `concept_image`) |
+| `PUT /api/variants/<id>/builds/<n\|new>` `{status, pipeline_version, config{}, summary, stages: {<stage id>: {status, gate{}, note, summary}}}` | create or update a build (`new` = next number). Unknown stage ids are accepted, the answer lists `warnings` |
+| `GET /api/variants/<id>/builds[/<n>]`, `DELETE /api/variants/<id>/builds/<n>` | read, delete (with its files) |
+| `PUT /api/variants/<id>/builds/<n>/stages/<stage>/files/<kind>/<name>?label=&sort=&meta=` or `POST .../stages/<stage>/files` | upload a file of a stage output (creates the stage output when missing). Kinds are free words; `sprite_sheet` with `meta {team, clip, frame, frames, facings}` drives the player |
+| `PUT/DELETE /api/variants/<id>/builds/<n>/stages/<stage>` | set or remove one stage output |
+| `POST /api/variants/<id>/builds/<n>/release` `{game, name, notes}` | release the build as an asset for a game (`201`, or `created:false` when it already is) |
+| `GET /api/assets[?game=&entity=&variant=]`, `GET/PATCH/DELETE /api/assets/<id>`, `PUT /api/assets/<id>/files/<kind>/<name>` | released assets (DELETE = unrelease). **1.x compatibility:** a variant id works in `GET/PATCH/PUT/DELETE /api/assets/<id>`, `POST /api/assets` (creates a variant), `/api/assets/<id>/rating`, `/feedback`, `/files/...` |
+| `GET /api/stage-outputs?stage=&status=&variant=` | every output of a stage with variant, build and gate (the Pipeline tab links here) |
 | `DELETE /api/files/<file id>` | remove a file |
-| `POST /api/assets/<id>/rating` `{stars: 0-5, voter}` | vote (0 clears) |
-| `POST /api/assets/<id>/feedback` `{text, author}`, `DELETE /api/feedback/<id>` | feedback |
-| `GET /api/feedback?status=open\|done\|wontfix&asset=&q=` | all feedback, newest first, with asset info and counts per status |
-| `PATCH /api/feedback/<id>` `{status: open\|done\|wontfix, note}` | mark feedback as worked into the asset (`done`) or decided against (`wontfix`) |
-| `PUT /api/collections/<slug>` `{title, description, generator, game, source, date, site_index, assets: [ids]}` | create or update a collection (`assets` replaces the membership). `date` is unix seconds or ISO (`2026-12-11`, `2026-12-11T06:30`, `...Z`); lists are newest first |
-| `POST /api/collections` `{title, ...same fields}` | create without choosing a slug (made from the title); date defaults to now |
-| `POST /api/collections/<slug>/assets` `{ids: []}` | add assets |
-| `PUT /api/collections/<slug>/files/<path>?kind=picture\|download&caption=&assets=A,B&position=` (raw body) | upload a collection picture or download (a PDF). Without `kind` it is a file of the collection's static demo site. |
-| `GET /api/collections`, `GET /api/collections/<slug>`, `DELETE ...`, `DELETE /api/pictures/<id>` | read and delete |
-| `GET /files/<id>/<kind>/<name>`, `GET /thumb/<file id>?w=320` | file and thumbnail |
-| `GET /files/_c/<slug>/<path>` | collection files; a demo site `site/index.html` is served here and may reference asset files relatively (`../../../<id>/<kind>/<name>`) |
+| `POST /api/variants/<id>/rating` `{stars: 0-5, voter}` | vote (0 clears) |
+| `POST /api/variants/<id>/feedback` `{text, author, stage_output_id \| (build, stage)}`, `DELETE /api/feedback/<id>` | feedback, optionally on one stage output |
+| `GET /api/feedback?status=open\|done\|wontfix&variant=&q=` | all feedback, newest first, with variant info and counts; every item has `asset_id` (= `variant_id`), `status`, `note`, `stage`, `build` |
+| `PATCH /api/feedback/<id>` `{status: open\|done\|wontfix, note}` | mark feedback as worked in (`done`) or decided against (`wontfix`) |
+| `PUT /api/boards/<slug>` `{title, description, generator, game, source, date, site_index, variants: [ids]}`, `POST /api/boards` (slug from the title) | create or update a board (`variants` replaces the membership). `date` is unix seconds or ISO; lists are newest first |
+| `POST /api/boards/<slug>/variants` `{ids: []}`, `DELETE /api/boards/<slug>/variants/<id>` | membership |
+| `PUT /api/boards/<slug>/files/<path>?kind=picture\|download&caption=&variants=A,B&position=` (raw body) | upload a board picture or download. Without `kind` it is a file of the board's static demo site (`/files/_b/<slug>/site/index.html`) |
+| `GET /api/boards`, `GET /api/boards/<slug>`, `DELETE ...`, `DELETE /api/pictures/<id>` | read and delete. `/api/collections...` is the 1.x alias of all board calls |
+| `GET /files/<v\|s\|a>/<owner id>/<kind>/<name>`, `GET /thumb/<file id>?w=320` | files (v = variant, s = stage output id, a = asset) and thumbnails |
 | `GET/PUT/DELETE /api/pipeline` | the pipeline document of the Pipeline tab (see above) |
 | `GET /api/export` | everything as JSON |
 
@@ -134,16 +156,23 @@ Sprite sheets are PNGs with one row per facing (0 = up, then clockwise) and one 
 python3 tools/gam_client.py --url https://assets.example.com --token-file ~/.config/gam/token import manifest.json --on-conflict rename
 ```
 
-`tools/gam_client.py` is stdlib only; the manifest format is documented at the top of the script (assets with their files, collections with
-pictures and an optional demo site). Re-running it is safe (`--on-conflict update` replaces fields and files of the same name).
+`tools/gam_client.py` is stdlib only; the manifest formats are documented at the top of the script. Besides `import` (variants and boards in bulk, re-running is safe with
+`--on-conflict update`) it has the command for a pipeline run:
+
+```sh
+python3 tools/gam_client.py --url ... build put stage_manifest.json     # variant + build + one entry per stage (status, gate, files) in one go; --resume skips uploaded files
+python3 tools/gam_client.py --url ... entity put TNK entity.json        # brief, role, games, animation spec
+```
 
 ### curl example
 
 ```sh
 H="Authorization: Bearer $TOKEN"; U=http://localhost:8850
-curl -H "$H" -H 'Content-Type: application/json' -d '{"id":"TNK-M2","name":"Tank","generator":"Z-Image-Turbo","concept_prompt":"..."}' $U/api/assets
-curl -H "$H" -H 'Content-Type: image/png' --data-binary @tank.png "$U/api/assets/TNK-M2/files/concept_image/tank.png"
-curl -H "$H" -H 'Content-Type: model/gltf-binary' --data-binary @tank.glb "$U/api/assets/TNK-M2/files/model_glb/tank.glb"
+curl -H "$H" -H 'Content-Type: application/json' -d '{"id":"TNK-M2","entity_name":"Tank","category":"Vehicle","generator":"Z-Image-Turbo","concept_prompt":"..."}' $U/api/variants
+curl -H "$H" -H 'Content-Type: image/png' --data-binary @tank.png "$U/api/variants/TNK-M2/files/concept_image/tank.png"
+curl -X PUT -H "$H" -H 'Content-Type: application/json' -d '{"pipeline_version":"v3","stages":{"mesh":{"status":"flag","gate":{"flags":["island"]}}}}' $U/api/variants/TNK-M2/builds/new
+curl -H "$H" -H 'Content-Type: model/gltf-binary' --data-binary @tank.glb "$U/api/variants/TNK-M2/builds/1/stages/mesh/files/model_glb/tank.glb"
+curl -H "$H" -H 'Content-Type: application/json' -d '{"game":"Col Strat"}' $U/api/variants/TNK-M2/builds/1/release
 ```
 
 ## Licence

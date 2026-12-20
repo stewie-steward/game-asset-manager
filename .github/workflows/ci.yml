@@ -38,9 +38,11 @@ jobs:
           for i in $(seq 1 30); do curl -fs http://127.0.0.1:8850/api/health >/dev/null && break; sleep 2; done
           docker logs gam
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8850/)" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' -u ci:wrong http://127.0.0.1:8850/api/assets)" = 401
-          test "$(curl -s -o /dev/null -w '%{http_code}' -u ci:secret http://127.0.0.1:8850/api/assets)" = 200
-          curl -fs -u ci:secret -X POST -H 'Content-Type: application/json' -d '{"entity_name":"Tank","category":"Vehicle","description":"smoke"}' http://127.0.0.1:8850/api/assets
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u ci:wrong http://127.0.0.1:8850/api/variants)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u ci:secret http://127.0.0.1:8850/api/variants)" = 200
+          curl -fs -u ci:secret -X POST -H 'Content-Type: application/json' -d '{"entity_name":"Tank","category":"Vehicle","description":"smoke"}' http://127.0.0.1:8850/api/variants
+          curl -fs -u ci:secret http://127.0.0.1:8850/api/health | grep -q '"builds"'
+          curl -fs -u ci:secret -X PUT -H 'Content-Type: application/json' -d '{"stages":{"concept":{"status":"pass"}}}' http://127.0.0.1:8850/api/variants/TANK-001/builds/new | grep -q '"n":1'
           docker stop -t 10 gam
       - name: Log in to GHCR
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
