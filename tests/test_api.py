@@ -201,7 +201,7 @@ def test_token_still_passes_the_wall(monkeypatch):
 
 def test_health_reports_version_and_features():
     h = client().get("/api/health").get_json()
-    assert h["version"] == "2.0.0" and h["features"] == ["pipeline", "builds"] and h["variants"] == 0
+    assert h["version"] == "2.1.0" and h["features"] == ["pipeline", "builds", "universes"] and h["variants"] == 0
 
 
 def test_entities_list_has_cover_and_counts():
@@ -383,3 +383,41 @@ def test_two_workers_migrate_once(tmp_path):
     [t.start() for t in ts]; [t.join() for t in ts]
     assert not errs
     assert create_app(d).test_client().get("/api/health").get_json()["variants"] == 3
+
+
+def test_universes():
+    c = client()
+    r = c.post("/api/universes", json={"name": "Medieval samurai", "description": "Sengoku Japan", "prompt_addition": "feudal Japan"})
+    assert r.status_code == 201 and r.get_json()["slug"] == "medieval-samurai"
+    assert c.put("/api/universes/futuristic-samurai", json={"name": "Futuristic samurai"}).status_code == 200
+    assert c.put("/api/universes/other", json={"name": "medieval SAMURAI"}).status_code == 409
+    a = mkvar(c, universe="medieval-samurai"); b = mkvar(c, universe="Futuristic samurai"); n = mkvar(c)
+    assert c.post("/api/variants", json={"entity_name": "Tank", "universe": "nope"}).status_code == 400
+    assert c.get("/api/variants").get_json()["total"] == 3   # the refused one was not kept
+    v = c.get(f"/api/variants/{a}").get_json()
+    assert v["universe"] == "medieval-samurai" and v["universe_info"]["prompt_addition"] == "feudal Japan"
+    assert [x["id"] for x in c.get("/api/variants?universe=futuristic-samurai").get_json()["items"]] == [b]
+    assert [x["id"] for x in c.get("/api/variants?universe=none").get_json()["items"]] == [n]
+    assert c.get("/api/variants?universe=none&universe=medieval-samurai").get_json()["total"] == 2
+    u = c.get("/api/universes").get_json()
+    assert u["unassigned"] == 1 and {x["slug"]: x["variant_count"] for x in u["items"]} == {"medieval-samurai": 1, "futuristic-samurai": 1}
+    assert c.get("/api/universes/medieval-samurai").get_json()["variants"][0]["universe_name"] == "Medieval samurai"
+    assert c.get("/api/entities/TANK").get_json()["variants"][0]["universe_name"] == "Medieval samurai"
+    assert len(c.get("/api/export").get_json()["universes"]) == 2
+    assert c.patch(f"/api/variants/{b}", json={"universe": ""}).get_json()["universe"] is None
+    assert c.delete("/api/universes/medieval-samurai").status_code == 200
+    assert c.get(f"/api/variants/{a}").get_json()["universe"] is None
+
+
+def test_upgrade_from_2_0_adds_universes():
+    d = tempfile.mkdtemp()
+    c = client(data=d)
+    v = mkvar(c)
+    db = sqlite3.connect(os.path.join(d, "gam.sqlite"))   # make it look like a 2.0 database again
+    db.executescript("DROP INDEX i_var_universe; ALTER TABLE variants DROP COLUMN universe; DROP TABLE universes; PRAGMA user_version=2;")
+    db.close()
+    c = client(data=d)
+    assert c.get(f"/api/variants/{v}").get_json()["universe"] is None
+    assert c.put("/api/universes/x", json={"name": "X"}).status_code == 200
+    assert c.patch(f"/api/variants/{v}", json={"universe": "x"}).get_json()["universe"] == "x"
+    assert any("pre-2.1" in f for f in os.listdir(os.path.join(d, "backups")))

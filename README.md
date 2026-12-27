@@ -10,6 +10,7 @@ data folder (SQLite database plus plain files) and filled through an HTTP API, s
 ## Data model (2.0)
 
 ```
+Universe      a style world (Medieval samurai, Futuristic samurai): description and a prompt addition; a variant belongs to at most one
 Entity        one game object (Tank): name, category, description/brief, role, games, animation spec as text
  └ Variant    one design direction: concept picture + prompt/seed/generator (id like TNK-M2). status explore | picked | in build | released | rejected
     └ Build   one pipeline run of that variant (b1, b2, ...): pipeline version, config snapshot (team tint ...), status running | done | failed
@@ -26,6 +27,8 @@ Variant ids and asset ids share one namespace (creating either checks the other)
 
 ## What it shows
 
+- **Universes**: the style worlds, each with its description, prompt addition and variants grouped by entity. The entity page groups its variants by universe, Explore filters and groups by it.
+  The prompt addition is stored and shown (with a copy button) for the generator prompt; the app never changes a variant's own prompt.
 - **Entities** (home): cards with cover, variant count, released count. **Entity page**: brief, animation spec, usage per game, then a grid *variants x pipeline stages*
   (Kitsu style): every cell is a thumbnail of what the stage produced, framed in the colour of its gate result; a build selector per row; explore/rejected variants are hidden unless ticked.
 - **Variant page**: concept and prompt, rating, status, build selector with **side-by-side compare** (b1 vs b3), the **stage timeline** (each stage with its gate flags and
@@ -123,7 +126,8 @@ All responses are JSON. Send the token as `Authorization: Bearer <token>` (or he
 |---|---|
 | `GET /api/health`, `GET /api/meta` | liveness (`version`, `features`: `pipeline`, `builds`, counts); filter values, entities with counts, boards, feedback counts, per-stage output counts |
 | `GET /api/entities`, `GET /api/entities/<code>`, `PUT /api/entities/<code>` `{name, category, description, role, games[], anim_spec}`, `POST /api/entities/<code>/merge` `{into}`, `DELETE ...` | entities (game objects). `GET <code>` returns its variants with the build/stage summary used by the grid and the usage per game |
-| `GET /api/variants?q=&entity=&category=&generator=&status=&board=&stage=&stage_status=&has=build\|asset&min_rating=&unrated=1&with_feedback=1\|open&hide_inactive=1&sort=id\|rating\|newest` | list variants |
+| `GET /api/universes`, `GET/PUT/PATCH/DELETE /api/universes/<slug>` `{name, description, prompt_addition}`, `POST /api/universes` (slug from the name) | universes. A variant takes `universe` (slug or name, empty = none); deleting a universe keeps its variants |
+| `GET /api/variants?universe=<slug\|none>&q=&entity=&category=&generator=&status=&board=&stage=&stage_status=&has=build\|asset&min_rating=&unrated=1&with_feedback=1\|open&hide_inactive=1&sort=id\|rating\|newest` | list variants |
 | `POST /api/variants` `{id, entity, entity_name, category, description, generator, style, seed, concept_prompt, status, parent, tags[], games[], meta{}, ...}` | create. **Without `id` the server generates `<ENTITY CODE>-<NNN>`**. Id taken: `409`, or `?on_conflict=update\|skip\|rename` |
 | `GET/PUT/PATCH/DELETE /api/variants/<id>` | read (with files, ratings, feedback, builds with all stage outputs, boards, released assets), upsert/update, delete |
 | `PUT /api/variants/<id>/files/<kind>/<name>?label=&sort=&meta={json}` (raw body) or `POST /api/variants/<id>/files` (multipart) | upload a file of the variant (the concept picture is kind `concept_image`) |

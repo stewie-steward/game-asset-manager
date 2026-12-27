@@ -162,7 +162,6 @@ async function pageEntity(my, code) {
   if (my !== ROUTE_SEQ) return;
   const hidden = e.variants.filter((v) => v.status === "explore" || v.status === "rejected");
   const vs = SHOWALL.v ? e.variants : e.variants.filter((v) => v.status !== "explore" && v.status !== "rejected");
-  listContext(vs.map((v) => v.id), "#/entity/" + enc(code), e.name);
   const cols = stageOrder(e.stages);
   const sel = {};   // variant -> build index shown in its row
   vs.forEach((v) => { sel[v.id] = v.builds.length - 1; });
@@ -176,6 +175,11 @@ async function pageEntity(my, code) {
       ${v.assets.length ? `<div class="chips">${v.assets.map((a) => `<a class="chip" href="#/asset/${enc(a.id)}">${esc(a.game || "released")} b${a.build}</a>`).join("")}</div>` : ""}</div></th>${cells}`;
   };
   const usage = Object.entries(e.usage || {});
+  const byUni = new Map();   // universe name -> variants; "no universe" last
+  [...vs].sort((a, b) => (!a.universe_name - !b.universe_name) || natural(a.universe_name || "", b.universe_name || "")).forEach((v) => {
+    const k = v.universe || ""; if (!byUni.has(k)) byUni.set(k, []); byUni.get(k).push(v); });
+  const uniRow = (slug, list) => byUni.size === 1 && !slug ? "" : `<tr class="unirow"><th colspan="${cols.length + 1}">${slug ? `<a href="#/universe/${enc(slug)}">${esc(list[0].universe_name)}</a>` : "No universe"} <small>${list.length}</small></th></tr>`;
+  listContext([...byUni.values()].flat().map((v) => v.id), "#/entity/" + enc(code), e.name);
   $app.innerHTML = `<div class="navrow"><a href="#/entities" data-back>&larr; Entities</a></div>
   <section class="box"><div class="head"><div class="headtxt"><h1 style="margin:0 0 6px">${esc(e.name)}</h1>
     <div class="chips"><span class="chip">${esc(e.code)}</span>${e.category ? `<span class="chip">${esc(e.category)}</span>` : ""}${e.role ? `<span class="chip">${esc(e.role)}</span>` : ""}${(e.games || []).map((g) => `<span class="chip" title="game it is used in">${esc(g)}</span>`).join("")}</div></div>
@@ -187,7 +191,7 @@ async function pageEntity(my, code) {
     ${hidden.length ? `<label class="small"><input type="checkbox" id="showAll" ${SHOWALL.v ? "checked" : ""}> also show explore / rejected (${hidden.length})</label>` : ""}
     <span class="small">Columns are the pipeline stages; the picture is what the stage produced, the frame colour its gate result (<span class="chip st-pass">pass</span> <span class="chip st-flag">flag</span> <span class="chip st-fail">fail</span> <span class="chip st-pending">pending</span>).</span></div>
   ${vs.length ? `<div class="vwrap"><table class="vgrid"><thead><tr><th>Variant</th>${cols.map((s) => `<th class="sh"><a href="#/stage/${enc(s)}" title="all outputs of this stage">${esc(stageDef(s).title)}</a></th>`).join("")}</tr></thead>
-    <tbody>${vs.map((v) => `<tr data-vid="${esc(v.id)}">${rowHtml(v)}</tr>`).join("")}</tbody></table></div>` : `<div class="empty">No variants to show. ${hidden.length ? "Tick the box above to see the explore/rejected ones, or " : ""}<a href="#/new-variant?entity=${enc(e.name)}">create a variant</a>.</div>`}
+    <tbody>${[...byUni].map(([slug, list]) => uniRow(slug, list) + list.map((v) => `<tr data-vid="${esc(v.id)}">${rowHtml(v)}</tr>`).join("")).join("")}</tbody></table></div>` : `<div class="empty">No variants to show. ${hidden.length ? "Tick the box above to see the explore/rejected ones, or " : ""}<a href="#/new-variant?entity=${enc(e.name)}">create a variant</a>.</div>`}
   ${!cols.length && vs.length ? `<p class="small">No pipeline build for these variants yet. A build is created by <code>tools/gam_client.py build put manifest.json</code> (see the README).</p>` : ""}`;
   const sa = document.getElementById("showAll");
   if (sa) sa.onchange = () => { SHOWALL.v = sa.checked; LS.set("showall", sa.checked); pageEntity(++ROUTE_SEQ, code); };
@@ -226,6 +230,67 @@ async function pageEntityForm(my, code) {
   };
 }
 
+/* ---------- universes: the style worlds variants belong to ---------- */
+async function pageUniverses(my) {
+  setNav("universes");
+  const d = await api("/api/universes"); if (my !== ROUTE_SEQ) return;
+  const card = (u) => `<a class="card" href="#/universe/${enc(u.slug)}"><div class="img">${u.cover ? `<img loading="lazy" src="${u.cover}" alt="">` : `<span class="small">no picture</span>`}</div>
+    <div class="meta"><span class="id" style="font-family:inherit">${esc(u.name)}</span><span class="sub" title="${esc(u.description || "")}">${esc(u.description || "")}</span><span class="sub">${u.variant_count} variant${u.variant_count === 1 ? "" : "s"} of ${u.entity_count} entities</span></div></a>`;
+  $app.innerHTML = `<div class="bar"><b>Universes</b><a class="btn primary" href="#/new-universe">+ New universe</a><span class="small">The style worlds variants belong to.${d.unassigned ? ` ${d.unassigned} variants are in no universe yet.` : ""}</span></div>` +
+    (d.items.length ? `<div class="grid" style="--card:240px">${d.items.map(card).join("")}</div>` : `<div class="empty">No universes yet. <a href="#/new-universe">Create one</a>.</div>`);
+  restoreScroll();
+}
+
+async function pageUniverse(my, slug) {
+  setNav("universes");
+  let u;
+  try { u = await api("/api/universes/" + enc(slug)); }
+  catch (err) { if (my !== ROUTE_SEQ) return; $app.innerHTML = `<div class="empty">Universe not found: ${esc(slug)}. <a href="#/universes">Back</a></div>`; return; }
+  if (my !== ROUTE_SEQ) return;
+  const groups = new Map();
+  u.variants.forEach((v) => { const k = v.entity_name || v.entity; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(v); });
+  const names = [...groups.keys()].sort(natural);
+  listContext(names.flatMap((n) => groups.get(n).map((v) => v.id)), "#/universe/" + enc(slug), u.name);
+  const card = (v) => `<a class="card" href="#/variant/${enc(v.id)}"><div class="img">${v.concept_thumb ? `<img loading="lazy" src="${v.concept_thumb}" alt="${esc(v.id)}">` : `<span class="small">no picture</span>`}</div>
+    <div class="meta"><span class="id">${esc(v.id)}</span><span>${ratingLine(v.rating)}</span><div class="badges">${vChip(v.status)}</div></div></a>`;
+  $app.innerHTML = `<div class="navrow"><a href="#/universes" data-back>&larr; Universes</a></div>
+  <section class="box"><div class="head"><div class="headtxt"><h1 style="margin:0 0 6px">${esc(u.name)}</h1><span class="small">${u.variants.length} variants of ${names.length} entities</span></div>
+    <div class="row"><a class="btn" href="#/universe/${enc(slug)}/edit">Edit</a><a class="btn primary" href="#/new-variant?universe=${enc(slug)}">+ New variant</a></div></div>
+    <p style="margin:10px 0 0">${u.description ? esc(u.description).replace(/\n/g, "<br>") : `<span class="small">No description yet.</span>`}</p>
+    <div class="row" style="margin-top:10px"><b>Prompt addition</b> ${u.prompt_addition ? `<button class="ghost" id="uCopy">Copy</button>` : ""}</div>${u.prompt_addition ? `<div class="prompt">${esc(u.prompt_addition)}</div>` : `<div class="small">none</div>`}</section>
+  ${names.map((n) => `<h2 class="group">${esc(n)} <small>${groups.get(n).length}</small></h2><div class="grid">${groups.get(n).map(card).join("")}</div>`).join("") || `<div class="empty">No variants in this universe yet.</div>`}`;
+  const cp = document.getElementById("uCopy");
+  if (cp) cp.onclick = () => { navigator.clipboard?.writeText(u.prompt_addition); cp.textContent = "Copied"; };
+  restoreScroll();
+}
+
+async function pageUniverseForm(my, slug) {
+  setNav("universes");
+  let u = { name: "", description: "", prompt_addition: "" };
+  if (slug) { try { u = await api("/api/universes/" + enc(slug)); } catch (err) { $app.innerHTML = `<div class="empty">Universe not found.</div>`; return; } }
+  if (my !== ROUTE_SEQ) return;
+  const back = slug ? "#/universe/" + enc(slug) : "#/universes";
+  $app.innerHTML = `<div class="navrow"><a href="${back}" data-back>&larr; ${slug ? esc(u.name) : "Universes"}</a></div>
+  <form class="box form" id="uform"><h1 style="margin:0 0 10px">${slug ? "Edit " + esc(u.name) : "New universe"}</h1>
+    <label>Name<input type="text" id="uName" required value="${esc(u.name)}" placeholder="e.g. Medieval samurai"></label>
+    <label>Description<textarea id="uDesc" rows="4" placeholder="What world is this, what does it look like?">${esc(u.description || "")}</textarea></label>
+    <label><span>Prompt addition <span class="small">(the words added to a generator prompt so a picture fits this world)</span></span><textarea id="uPrompt" rows="5">${esc(u.prompt_addition || "")}</textarea></label>
+    <div class="row"><button class="primary" type="submit">${slug ? "Save" : "Create universe"}</button><a class="btn" href="${back}" data-back>Cancel</a>${slug ? `<button type="button" class="ghost" id="uDel">Delete</button>` : ""}<span class="small" id="uMsg"></span></div></form>`;
+  const fail = (err) => { const m = document.getElementById("uMsg"); m.textContent = "error: " + err.message; m.style.color = "var(--bad)"; };
+  document.getElementById("uform").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const v = (i) => document.getElementById(i).value.trim();
+    const body = { name: v("uName"), description: v("uDesc"), prompt_addition: v("uPrompt") };
+    try { const r = await api(slug ? "/api/universes/" + enc(slug) : "/api/universes", { method: slug ? "PUT" : "POST", json: body }); META = null; toast("saved"); go("#/universe/" + enc(r.slug), true); }
+    catch (err) { fail(err); }
+  };
+  const del = document.getElementById("uDel");
+  if (del) del.onclick = async () => {
+    if (!confirm(`Delete the universe ${u.name}? Its variants stay, without a universe.`)) return;
+    try { await api("/api/universes/" + enc(slug), { method: "DELETE" }); META = null; toast("deleted"); go("#/universes", true); } catch (err) { fail(err); }
+  };
+}
+
 /* ---------- variant page: header, concept, builds, stage timeline, feedback ---------- */
 async function pageVariant(my, id) {
   setNav("entities");
@@ -242,7 +307,7 @@ async function pageVariant(my, id) {
   const mine = (v.ratings.find((r) => r.voter === voter()) || {}).stars || 0;
   const concept = v.files.filter((f) => f.kind === "concept_image");
   const parent = v.parent;
-  const kv = [["Entity", { href: "#/entity/" + enc(v.entity), text: `${v.entity_name || v.entity} (${v.entity})` }], ["Category", v.category], ["Generator", v.generator], ["Style / LoRA", v.style], ["Label", v.label], ["Seed", v.seed],
+  const kv = [["Entity", { href: "#/entity/" + enc(v.entity), text: `${v.entity_name || v.entity} (${v.entity})` }], ["Category", v.category], ["Universe", v.universe_info ? { href: "#/universe/" + enc(v.universe), text: v.universe_info.name } : ""], ["Generator", v.generator], ["Style / LoRA", v.style], ["Label", v.label], ["Seed", v.seed],
     ["Parent variant", parent ? { href: "#/variant/" + enc(parent), text: parent } : ""], ["Source", v.source], ["Original code", v.original_code], ["Original entity", v.meta && v.meta.original_entity ? `${v.meta.original_entity.name} (${v.meta.original_entity.code})` : ""],
     ["Games", (v.games || []).join(", ")], ["Created", fmtDate(v.created_at)]].filter(([, x]) => x);
   const copy = (t) => `<button class="ghost" data-copy="${esc(t)}">Copy</button>`;
@@ -285,6 +350,7 @@ async function pageVariant(my, id) {
     ${v.notes ? `<p>${esc(v.notes)}</p>` : ""}</section>
   <section class="box"><h3>Concept</h3><div class="two"><div>${concept.length ? concept.map((f) => `<img class="pic" src="${f.thumb}?w=900" data-zoom="${f.url}" alt="${esc(v.id)}">`).join("") : `<div class="small">No concept picture.</div>`}</div>
     <div><div class="row"><b>Concept prompt</b> ${v.concept_prompt ? copy(v.concept_prompt) : ""}</div>${v.concept_prompt ? `<div class="prompt">${esc(v.concept_prompt)}</div>` : `<div class="small">none</div>`}
+    ${v.universe_info && v.universe_info.prompt_addition ? `<div class="row" style="margin-top:8px"><b>Prompt addition of ${esc(v.universe_info.name)}</b> ${copy(v.universe_info.prompt_addition)}</div><div class="prompt">${esc(v.universe_info.prompt_addition)}</div>` : ""}
     ${v.negative_prompt ? `<div class="row" style="margin-top:8px"><b>Negative prompt</b></div><div class="prompt">${esc(v.negative_prompt)}</div>` : ""}
     ${v.model_prompt || v.model_method ? `<div class="row" style="margin-top:8px"><b>3D prompt / method (1.x field)</b></div><div class="prompt">${esc([v.model_method, v.model_prompt].filter(Boolean).join("\n"))}</div>` : ""}</div></div></section>
   ${buildHtml}
@@ -392,7 +458,7 @@ async function pageStage(my, stage) {
 }
 
 /* ---------- explore: every variant, filterable (the 1.x overview) ---------- */
-const DEF = { q: "", group: "entity", category: "", entity: "", generator: "", status: "", board: "", stage: "", stage_status: "", rating: "", sort: "id", view: "cards", size: 190 };
+const DEF = { q: "", group: "entity", category: "", entity: "", universe: "", generator: "", status: "", board: "", stage: "", stage_status: "", rating: "", sort: "id", view: "cards", size: 190 };
 let FILTER = { ...DEF, ...LS.get("xfilter", {}) };
 
 async function pageExplore(my) {
@@ -404,8 +470,9 @@ async function pageExplore(my) {
   <div class="bar">
     <input type="search" id="q" placeholder="Search id, entity, description, prompt, notes, tags" value="${esc(f.q)}" size="26">
     <a class="btn primary" href="#/new-variant">+ New variant</a>
-    <div class="seg" id="groupSeg" title="Group by">${[["entity", "Entity"], ["category", "Category"], ["status", "Status"], ["generator", "Generator"], ["board", "Board"], ["none", "None"]].map(([v, l]) => `<button data-g="${v}" class="${f.group === v ? "on" : ""}">${l}</button>`).join("")}</div>
+    <div class="seg" id="groupSeg" title="Group by">${[["entity", "Entity"], ["universe", "Universe"], ["category", "Category"], ["status", "Status"], ["generator", "Generator"], ["board", "Board"], ["none", "None"]].map(([v, l]) => `<button data-g="${v}" class="${f.group === v ? "on" : ""}">${l}</button>`).join("")}</div>
     <select id="fEntity">${opts(META.entities.map((e) => ({ v: e.code, l: `${e.name} (${e.count})` })), f.entity, "All entities")}</select>
+    <select id="fUniverse">${opts([...META.universes.map((u) => ({ v: u.slug, l: `${u.name} (${u.count})` })), { v: "none", l: "no universe" }], f.universe, "All universes")}</select>
     <select id="fStatus">${opts(VSTATUS, f.status, "Any status")}</select>
     <select id="fGenerator">${opts(META.generators, f.generator, "All generators")}</select>
     <select id="fBoard">${opts(META.boards.map((c) => ({ v: c.slug, l: c.title || c.slug })), f.board, "All boards")}</select>
@@ -420,7 +487,7 @@ async function pageExplore(my) {
   const save = () => LS.set("xfilter", FILTER);
   const reload = () => { save(); loadExplore(my); };
   const bind = (id, key) => (document.getElementById(id).onchange = (e) => { FILTER[key] = e.target.value; reload(); });
-  bind("fEntity", "entity"); bind("fStatus", "status"); bind("fGenerator", "generator"); bind("fBoard", "board"); bind("fStage", "stage"); bind("fStageSt", "stage_status"); bind("fRating", "rating"); bind("fSort", "sort");
+  bind("fEntity", "entity"); bind("fUniverse", "universe"); bind("fStatus", "status"); bind("fGenerator", "generator"); bind("fBoard", "board"); bind("fStage", "stage"); bind("fStageSt", "stage_status"); bind("fRating", "rating"); bind("fSort", "sort");
   let tm; document.getElementById("q").oninput = (e) => { clearTimeout(tm); tm = setTimeout(() => { FILTER.q = e.target.value; reload(); }, 250); };
   const rerender = () => { save(); pageExplore(my); };
   document.getElementById("groupSeg").onclick = (e) => { const g = e.target.dataset.g; if (!g) return; FILTER.group = g; rerender(); };
@@ -433,7 +500,7 @@ async function pageExplore(my) {
 async function loadExplore(my) {
   const f = FILTER, p = new URLSearchParams();
   if (f.q) p.set("q", f.q);
-  ["category", "entity", "generator", "status", "board", "stage", "stage_status"].forEach((k) => f[k] && p.set(k, f[k]));
+  ["category", "entity", "universe", "generator", "status", "board", "stage", "stage_status"].forEach((k) => f[k] && p.set(k, f[k]));
   if (f.rating === "unrated") p.set("unrated", "1"); else if (f.rating === "fb") p.set("with_feedback", "1"); else if (f.rating === "fb_open") p.set("with_feedback", "open");
   else if (f.rating === "any") p.set("min_rating", "0.5"); else if (f.rating) p.set("min_rating", f.rating);
   p.set("sort", f.sort); p.set("voter", voter());
@@ -449,6 +516,7 @@ async function loadExplore(my) {
       case "category": return [a.category || "(none)"];
       case "entity": return [a.entity_name || a.entity || "(none)"];
       case "status": return [a.status || "explore"];
+      case "universe": return [a.universe_name || "(no universe)"];
       case "generator": return [a.generator || "(none)"];
       case "board": return a.boards.length ? a.boards : ["(on no board)"];
       default: return [""];
@@ -458,11 +526,11 @@ async function loadExplore(my) {
   const fbChip = (a) => a.feedback_count ? `&#128172; ${a.feedback_count}${a.feedback_open ? ` (${a.feedback_open} open)` : ""}` : "feedback";
   const row = (a) => `<div class="rowitem" data-id="${esc(a.id)}">
       <a href="#/variant/${enc(a.id)}" class="rpic">${a.concept_thumb ? `<img loading="lazy" src="${a.concept_thumb}" alt="">` : ""}</a>
-      <div class="rinfo"><a href="#/variant/${enc(a.id)}"><b class="mono">${esc(a.id)}</b></a> <span class="small">${esc([a.entity_name, a.generator, a.style].filter(Boolean).join(" / "))}</span> ${bch(a)}
+      <div class="rinfo"><a href="#/variant/${enc(a.id)}"><b class="mono">${esc(a.id)}</b></a> <span class="small">${esc([a.entity_name, a.universe_name, a.generator, a.style].filter(Boolean).join(" / "))}</span> ${bch(a)}
         ${a.description ? `<div class="small">${esc(a.description)}</div>` : ""}${a.excerpt ? `<div class="small excerpt" title="click to expand">${esc(a.excerpt)}</div>` : ""}
         <div class="chips">${a.boards.map((c) => `<a class="chip" href="#/board/${enc(c)}">${esc(c)}</a>`).join("")}</div></div>
       <div class="rrate">${stars(0, true, a.mine, true)}<div class="avg">${a.rating.count ? "avg " + a.rating.avg.toFixed(1) + " (" + a.rating.count + ")" : "not rated"}</div><a class="avg" href="#/variant/${enc(a.id)}">${fbChip(a)}</a></div></div>`;
-  const card = (a) => { const sub = [a.entity_name, a.generator].filter(Boolean).join(" / ");
+  const card = (a) => { const sub = [a.entity_name, a.universe_name, a.generator].filter(Boolean).join(" / ");
     return `<a class="card" href="#/variant/${enc(a.id)}"><div class="img">${a.concept_thumb ? `<img loading="lazy" src="${a.concept_thumb}" alt="${esc(a.id)}">` : `<span class="small">no picture</span>`}</div>
       <div class="meta"><span class="id">${esc(a.id)}</span><span class="sub" title="${esc(sub)}">${esc(sub)}</span><span>${ratingLine(a.rating)}${a.feedback_count ? ` <span class="avg">&#128172; ${a.feedback_count}</span>` : ""}</span><div class="badges">${bch(a)}</div></div></a>`; };
   const groups = new Map();
@@ -495,7 +563,7 @@ const deriveCode = (name, taken) => {
 async function pageVariantForm(my, id) {
   setNav("explore");
   const m = await loadMeta(true); if (my !== ROUTE_SEQ) return;
-  let a = { entity: "", entity_name: "", category: "", description: "", concept_prompt: "", negative_prompt: "", generator: "", style: "", label: "", notes: "", status: "explore", parent: "" };
+  let a = { entity: "", entity_name: "", category: "", description: "", concept_prompt: "", negative_prompt: "", generator: "", style: "", label: "", notes: "", status: "explore", parent: "", universe: "" };
   if (id) { try { a = await api("/api/variants/" + enc(id)); } catch (e) { $app.innerHTML = `<div class="empty">Variant not found: ${esc(id)}</div>`; return; } if (my !== ROUTE_SEQ) return; }
   const preset = new URLSearchParams((location.hash.split("?")[1] || ""));
   const byName = new Map(m.entities.map((e) => [e.name.toLowerCase(), e])), codes = new Set(m.entities.map((e) => e.code.toLowerCase()));
@@ -510,6 +578,8 @@ async function pageVariantForm(my, id) {
     <datalist id="dlEnt">${m.entities.map((e) => `<option value="${esc(e.name)}">${esc(e.code)} / ${esc(e.category || "")}</option>`).join("")}</datalist>
     <datalist id="dlCat">${m.categories.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
     <datalist id="dlGen">${m.generators.map((c) => `<option value="${esc(c)}">`).join("")}</datalist>
+    <label><span>Universe <span class="small">(the style world it belongs to, <a href="#/new-universe">new universe</a>)</span></span><select id="fUni"><option value="">none</option>${m.universes.map((u) => `<option value="${esc(u.slug)}" ${u.slug === (a.universe || preset.get("universe")) ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select></label>
+    <div class="small" id="uniHint"></div>
     <label>Concept prompt<textarea id="fPrompt" rows="6">${esc(a.concept_prompt)}</textarea></label>
     ${id ? `<label>Negative prompt<textarea id="fNeg" rows="2">${esc(a.negative_prompt)}</textarea></label><label>Notes<textarea id="fNotes" rows="2">${esc(a.notes)}</textarea></label>
     <div class="cols"><label>Status<select id="fStatus">${VSTATUS.map((s) => `<option ${s === a.status ? "selected" : ""}>${s}</option>`).join("")}</select></label>
@@ -521,6 +591,8 @@ async function pageVariantForm(my, id) {
       <label><span>Add to board <span class="small">(optional)</span></span><select id="fCol"><option value="">none</option>${m.boards.map((c) => `<option value="${esc(c.slug)}">${esc(c.title || c.slug)}</option>`).join("")}</select></label></div>`}
     <div class="row"><button class="primary" type="submit">${id ? "Save" : "Create variant"}</button><a class="btn" href="${id ? "#/variant/" + enc(id) : "#/explore"}" data-back>Cancel</a><span class="small" id="fMsg">${id ? "" : "The id is generated: ENTITY CODE and the next free number."}</span></div>
   </form>`;
+  const uni = document.getElementById("fUni"), uniHint = () => { const u = m.universes.find((x) => x.slug === uni.value); document.getElementById("uniHint").textContent = u && u.prompt_addition ? "Prompt addition of this universe: " + u.prompt_addition : ""; };
+  uni.onchange = uniHint; uniHint();
   const ent = document.getElementById("fEnt"), code = document.getElementById("fCode"), cat = document.getElementById("fCat"), hint = document.getElementById("codeHint");
   let codeEdited = false; code.oninput = () => (codeEdited = true);
   const sync = () => {
@@ -533,7 +605,7 @@ async function pageVariantForm(my, id) {
   document.getElementById("aform").onsubmit = async (ev) => {
     ev.preventDefault();
     const val = (i) => document.getElementById(i).value.trim();
-    const body = { description: val("fDesc"), entity_name: val("fEnt"), entity: val("fCode"), category: val("fCat") || "Other", concept_prompt: val("fPrompt"), generator: val("fGen"), style: val("fStyle") };
+    const body = { description: val("fDesc"), entity_name: val("fEnt"), entity: val("fCode"), category: val("fCat") || "Other", concept_prompt: val("fPrompt"), generator: val("fGen"), style: val("fStyle"), universe: val("fUni") };
     if (id) Object.assign(body, { negative_prompt: val("fNeg"), notes: val("fNotes"), status: val("fStatus"), parent: val("fParent") || null, label: val("fLabel") });
     const msg = document.getElementById("fMsg"); msg.textContent = "saving...";
     try {
@@ -880,6 +952,10 @@ async function route(keepScroll) {
     else if (m[0] === "entity" && m[1]) await pageEntity(my, m[1]);
     else if (m[0] === "new-entity") await pageEntityForm(my, null);
     else if (m[0] === "explore") await pageExplore(my);
+    else if (m[0] === "universes") await pageUniverses(my);
+    else if (m[0] === "universe" && m[1] && m[2] === "edit") await pageUniverseForm(my, m[1]);
+    else if (m[0] === "universe" && m[1]) await pageUniverse(my, m[1]);
+    else if (m[0] === "new-universe") await pageUniverseForm(my, null);
     else if (m[0] === "variant" && m[1] && m[2] === "edit") await pageVariantForm(my, m[1]);
     else if (m[0] === "variant" && m[1]) await pageVariant(my, m[1]);
     else if (m[0] === "new-variant") await pageVariantForm(my, null);

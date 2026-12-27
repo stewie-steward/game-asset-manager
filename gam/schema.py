@@ -2,6 +2,7 @@
 
 Model (see README "Data model"):
   entity   one game object (Tank)
+  universe the style world a variant belongs to (Medieval samurai, Futuristic samurai); shared by variants of many entities
   variant  one design direction of an entity, shown by its concept picture (id like TNK-M2); ratings and feedback belong to it
   build    one pipeline run of a variant (b1, b2, ...)
   stage output  what one pipeline stage produced in a build: pictures/files, a status and gate details
@@ -14,17 +15,20 @@ import shutil
 import sqlite3
 import time
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities(
   code TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT, description TEXT, role TEXT, games TEXT DEFAULT '[]',
   anim_spec TEXT, meta TEXT DEFAULT '{}', created_at REAL);
+CREATE TABLE IF NOT EXISTS universes(
+  slug TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT, prompt_addition TEXT, created_at REAL, updated_at REAL);
 CREATE TABLE IF NOT EXISTS variants(
   id TEXT PRIMARY KEY, name TEXT, entity TEXT REFERENCES entities(code) ON UPDATE CASCADE, label TEXT,
   description TEXT, generator TEXT, generator_code TEXT, style TEXT, seed TEXT, concept_prompt TEXT, negative_prompt TEXT,
   model_prompt TEXT, model_method TEXT, status TEXT DEFAULT 'explore', parent TEXT, source TEXT, original_code TEXT, notes TEXT,
-  tags TEXT DEFAULT '[]', games TEXT DEFAULT '[]', meta TEXT DEFAULT '{}', created_at REAL, updated_at REAL);
+  tags TEXT DEFAULT '[]', games TEXT DEFAULT '[]', meta TEXT DEFAULT '{}', created_at REAL, updated_at REAL,
+  universe TEXT REFERENCES universes(slug) ON DELETE SET NULL ON UPDATE CASCADE);
 CREATE TABLE IF NOT EXISTS files(
   id INTEGER PRIMARY KEY AUTOINCREMENT, owner_type TEXT NOT NULL, owner_id TEXT NOT NULL,
   kind TEXT NOT NULL, name TEXT NOT NULL, label TEXT, mime TEXT, size INTEGER, width INTEGER, height INTEGER,
@@ -134,13 +138,17 @@ def open_database(db_path, data_dir):
             return
         tabs = _tables(c)
         old = "assets" in tabs and "concept_prompt" in _cols(c, "assets")
+        version = c.execute("PRAGMA user_version").fetchone()[0]
         try:
-            if old:
+            if version == 2:   # 2.0 -> 2.1 only adds things, but keep a copy anyway
+                backup_to(db_path, os.path.join(data_dir, "backups"), "pre-2.1")
+            elif old:
                 backup_to(db_path, os.path.join(data_dir, "backups"), "pre-2.0")
                 after = _migrate_v1(c, data_dir)
             else:
                 for stmt in [s for s in SCHEMA.split(";\n") if s.strip()]:
                     c.execute(stmt)
+            _add_universes(c)
             c.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             c.execute("COMMIT")
         except Exception:
@@ -150,6 +158,15 @@ def open_database(db_path, data_dir):
         c.close()
     if after:
         after()   # remove the old file tree only after the new database state is committed
+
+
+def _add_universes(c):
+    """Schema 3 (2.1): the universes table and variants.universe. Does nothing where they exist already."""
+    for stmt in [s for s in SCHEMA.split(";\n") if "IF NOT EXISTS universes(" in s]:
+        c.execute(stmt)
+    if "universe" not in _cols(c, "variants"):
+        c.execute("ALTER TABLE variants ADD COLUMN universe TEXT REFERENCES universes(slug) ON DELETE SET NULL ON UPDATE CASCADE")
+    c.execute("CREATE INDEX IF NOT EXISTS i_var_universe ON variants(universe)")
 
 
 def _migrate_v1(c, data_dir):

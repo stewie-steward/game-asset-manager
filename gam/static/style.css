@@ -192,3 +192,4 @@ dl.kv.gate{margin-top:6px;font-size:13px}
 .card.st-flag{border-color:var(--accent)}.card.st-fail{border-color:var(--bad)}
 select.vsel{font-size:13px}
 .glbbox model-viewer{margin-top:10px}
+table.vgrid tr.unirow th{text-align:left;font-size:15px;padding:12px 2px 2px}table.vgrid tr.unirow small{color:var(--muted);font-weight:400}

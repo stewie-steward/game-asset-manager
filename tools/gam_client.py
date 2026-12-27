@@ -4,6 +4,7 @@
   gam_client.py --url http://host:8850 [--token T] ping
   gam_client.py --url ... build put manifest.json [--workers 6] [--resume]   one pipeline run of a variant: build + stage outputs + files
   gam_client.py --url ... entity put CODE entity.json                         name, category, description, role, games, anim_spec of an entity
+  gam_client.py --url ... universe put SLUG universe.json                     name, description, prompt_addition (variants take "universe": SLUG)
   gam_client.py --url ... import manifest.json [--on-conflict update|skip|rename|error] [--workers 6] [--resume]   variants and boards in bulk
   gam_client.py --url ... pipeline put pipeline.json | pipeline get [out.json]   the diagram and docs of the Pipeline tab (schema: README)
 
@@ -267,6 +268,10 @@ def main():
     ep.add_argument("action", choices=["put"])
     ep.add_argument("code")
     ep.add_argument("file")
+    up = sub.add_parser("universe")
+    up.add_argument("action", choices=["put"])
+    up.add_argument("slug")
+    up.add_argument("file")
     im = sub.add_parser("import")
     im.add_argument("manifest")
     im.add_argument("--on-conflict", default="error", choices=["error", "update", "skip", "rename"])
@@ -284,6 +289,11 @@ def main():
         sys.exit(do_build_put(c, a.manifest, a.workers, a.resume))
     elif a.cmd == "entity":
         sys.exit(do_entity_put(c, a.code, a.file))
+    elif a.cmd == "universe":
+        with open(a.file, encoding="utf-8") as fh:
+            st, r = c.req("PUT", "/api/universes/" + urllib.parse.quote(a.slug, safe=""), json.load(fh))
+        print(st, r)
+        sys.exit(0 if st == 200 else 1)
     elif a.cmd == "pipeline":
         if a.action == "put":
             if not a.file:

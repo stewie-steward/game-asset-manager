@@ -1,6 +1,6 @@
 """Game Asset Manager 2: a small Flask + SQLite app to review generated game assets.
 
-Data model: entity -> variant -> build -> stage outputs, plus released assets and review boards. Everything is uploaded
+Data model: universe (style world) and entity -> variant -> build -> stage outputs, plus released assets and review boards. Everything is uploaded
 through the HTTP API, so the app can run on a server without file access. See README.md.
 """
 import hmac
@@ -22,8 +22,8 @@ except Exception:  # pragma: no cover
 
 from .schema import FILE_DIR, file_path, open_database
 
-VERSION = "2.0.0"   # shown by /api/health so a deployment can be told apart from an older image
-FEATURES = ["pipeline", "builds"]
+VERSION = "2.1.0"   # shown by /api/health so a deployment can be told apart from an older image
+FEATURES = ["pipeline", "builds", "universes"]
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._~-]{0,79}$")
 KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
@@ -368,7 +368,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
         d["assets"] = B["assets"].get(i, [])
         return d
 
-    VARIANT_SQL = "SELECT v.*, e.name entity_name, e.category category FROM variants v LEFT JOIN entities e ON e.code=v.entity"
+    VARIANT_SQL = ("SELECT v.*, e.name entity_name, e.category category, u.name universe_name FROM variants v "
+                   "LEFT JOIN entities e ON e.code=v.entity LEFT JOIN universes u ON u.slug=v.universe")
 
     # ------------------------------------------------------------------ session
     @app.get("/api/health")
@@ -409,6 +410,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
                        boards=board_list_min(), collections=board_list_min(),
                        feedback={r["status"]: r["n"] for r in con.execute("SELECT COALESCE(status,'open') status, COUNT(*) n FROM feedback GROUP BY 1")},
                        games=sorted({g_ for r in con.execute("SELECT games FROM entities") for g_ in jl(r[0], [])} | {r[0] for r in con.execute("SELECT DISTINCT game FROM assets WHERE game!=''")}),
+                       universes=[{"slug": r["slug"], "name": r["name"], "prompt_addition": r["prompt_addition"], "count": r["n"]} for r in con.execute(
+                           "SELECT u.*, (SELECT COUNT(*) FROM variants v WHERE v.universe=u.slug) n FROM universes u ORDER BY u.name")],
                        tags=sorted({t for r in con.execute("SELECT tags FROM variants") for t in jl(r[0], [])}),
                        stages=stage_counts())
 
@@ -527,6 +530,99 @@ def create_app(data_dir=None, token=None, protect_read=None):
         con.execute("DELETE FROM entities WHERE code=?", (code,))
         return jsonify(ok=True)
 
+    # ---------------------------------------------------------------- universes
+    def universe_by(key):
+        """A universe by slug or by name (case does not matter)."""
+        return db().execute("SELECT * FROM universes WHERE slug=? OR lower(name)=lower(?) ORDER BY slug!=?", (key, key, key)).fetchone()
+
+    def universe_dict(r, extra=None):
+        d = {k: r[k] for k in r.keys()}
+        d.update(extra or {})
+        return d
+
+    @app.get("/api/universes")
+    def list_universes():
+        con = db()
+        B = bulk()
+        cover, variants, entities = {}, {}, {}
+        for r in con.execute("SELECT id, universe, entity, status FROM variants WHERE universe IS NOT NULL ORDER BY id"):
+            u = r["universe"]
+            variants[u] = variants.get(u, 0) + 1
+            entities.setdefault(u, set()).add(r["entity"])
+            if r["status"] != "rejected" and r["id"] in B["concept"]:
+                pref = r["status"] in ("released", "in build", "picked")
+                if u not in cover or (pref and not cover[u][1]):
+                    cover[u] = (B["concept"][r["id"]], pref)
+        items = [universe_dict(r, {"variant_count": variants.get(r["slug"], 0), "entity_count": len(entities.get(r["slug"], ())),
+                                   "cover": f"/thumb/{cover[r['slug']][0]}" if r["slug"] in cover else None})
+                 for r in con.execute("SELECT * FROM universes ORDER BY name")]
+        unassigned = con.execute("SELECT COUNT(*) FROM variants WHERE universe IS NULL").fetchone()[0]
+        return jsonify(items=items, unassigned=unassigned)
+
+    @app.get("/api/universes/<slug>")
+    def get_universe(slug):
+        r = db().execute("SELECT * FROM universes WHERE slug=?", (slug,)).fetchone()
+        if not r:
+            return err("not found", 404)
+        B = bulk()
+        items = [variant_item(x, B) for x in db().execute(VARIANT_SQL + " WHERE v.universe=?", (slug,))]
+        items.sort(key=lambda d: natural(d["id"]))
+        return jsonify(universe_dict(r, {"variants": items}))
+
+    def save_universe(slug, body):
+        """Create or change one universe. Returns an error response or None."""
+        con = db()
+        r = con.execute("SELECT * FROM universes WHERE slug=?", (slug,)).fetchone()
+        name = str(body.get("name") or (r["name"] if r else slug)).strip()
+        other = con.execute("SELECT slug FROM universes WHERE lower(name)=lower(?) AND slug!=?", (name, slug)).fetchone()
+        if other:
+            return err("another universe already has this name", 409, existing=other["slug"])
+        if not r:
+            con.execute("INSERT INTO universes(slug,name,created_at) VALUES(?,?,?)", (slug, name, now()))
+        sets, vals = ["name=?", "updated_at=?"], [name, now()]
+        for f in ("description", "prompt_addition"):
+            if f in body:
+                sets.append(f"{f}=?")
+                vals.append(None if body[f] in (None, "") else str(body[f]))
+        con.execute(f"UPDATE universes SET {', '.join(sets)} WHERE slug=?", vals + [slug])
+        return None
+
+    @app.post("/api/universes")
+    def create_universe():
+        """{name, description, prompt_addition}; the slug is made from the name."""
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or not str(body.get("name") or "").strip():
+            return err("name required")
+        base = re.sub(r"[^a-z0-9]+", "-", str(body["name"]).lower()).strip("-")[:60] or "universe"
+        slug, n = base, 2
+        while db().execute("SELECT 1 FROM universes WHERE slug=?", (slug,)).fetchone():
+            slug, n = f"{base}-{n}", n + 1
+        bad = save_universe(slug, body)
+        if bad:
+            return bad
+        return jsonify(universe_dict(db().execute("SELECT * FROM universes WHERE slug=?", (slug,)).fetchone())), 201
+
+    @app.route("/api/universes/<slug>", methods=["PUT", "PATCH"])
+    def put_universe(slug):
+        if not ID_RE.match(slug):
+            return err("slug must match " + ID_RE.pattern)
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return err("JSON object body required")
+        bad = save_universe(slug, body)
+        if bad:
+            return bad
+        return jsonify(universe_dict(db().execute("SELECT * FROM universes WHERE slug=?", (slug,)).fetchone()))
+
+    @app.delete("/api/universes/<slug>")
+    def delete_universe(slug):
+        """The variants stay, they just belong to no universe afterwards."""
+        con = db()
+        if not con.execute("SELECT 1 FROM universes WHERE slug=?", (slug,)).fetchone():
+            return err("not found", 404)
+        con.execute("DELETE FROM universes WHERE slug=?", (slug,))
+        return jsonify(ok=True)
+
     # ----------------------------------------------------------------- variants
     def full_variant(vid):
         con = db()
@@ -539,6 +635,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
         d["meta"] = jl(d.get("meta"), {})
         er = con.execute("SELECT * FROM entities WHERE code=?", (d["entity"],)).fetchone()
         d["entity_info"] = entity_dict(er) if er else None
+        ur = con.execute("SELECT * FROM universes WHERE slug=?", (d["universe"],)).fetchone()
+        d["universe_info"] = universe_dict(ur) if ur else None
         d["files"] = [file_row(f) for f in con.execute("SELECT * FROM files WHERE owner_type='variant' AND owner_id=? ORDER BY kind, sort, name", (vid,))]
         d["rating"] = rating_of(vid)
         d["ratings"] = [{"voter": x["voter"], "stars": x["stars"], "ts": x["ts"]} for x in con.execute("SELECT * FROM ratings WHERE variant_id=?", (vid,))]
@@ -572,6 +670,11 @@ def create_app(data_dir=None, token=None, protect_read=None):
             if v:
                 where.append(f"{col} IN ({','.join('?' * len(v))})")
                 args += v
+        uni = request.args.getlist("universe")
+        if uni:   # "none" = variants without a universe
+            parts = [f"v.universe IN ({','.join('?' * len(uni))})"] + (["v.universe IS NULL"] if "none" in uni else [])
+            where.append("(" + " OR ".join(parts) + ")")
+            args += uni
         tag = request.args.get("tag")
         if tag:
             where.append("v.tags LIKE ?")
@@ -634,6 +737,13 @@ def create_app(data_dir=None, token=None, protect_read=None):
                     raise ValueError("status must be one of " + ", ".join(VARIANT_STATUSES))
                 sets.append(f"{f}=?")
                 vals.append(None if v is None else str(v))
+        if "universe" in body:   # slug or name of an existing universe; empty = none
+            key = str(body["universe"] or "").strip()
+            u = universe_by(key) if key else None
+            if key and not u:
+                raise ValueError(f"unknown universe: {key} (create it first: PUT /api/universes/<slug>)")
+            sets.append("universe=?")
+            vals.append(u["slug"] if u else None)
         if "variant" in body and "label" not in body:   # 1.x field name
             sets.append("label=?")
             vals.append(None if body["variant"] is None else str(body["variant"]))
@@ -1610,7 +1720,8 @@ def create_app(data_dir=None, token=None, protect_read=None):
     @app.get("/api/export")
     def export():
         con = db()
-        out = {"entities": [entity_dict(r) for r in con.execute("SELECT * FROM entities ORDER BY code")], "variants": [], "assets": [], "boards": [],
+        out = {"universes": [universe_dict(r) for r in con.execute("SELECT * FROM universes ORDER BY slug")],
+               "entities": [entity_dict(r) for r in con.execute("SELECT * FROM entities ORDER BY code")], "variants": [], "assets": [], "boards": [],
                "pipeline": read_pipeline()}
         for r in con.execute("SELECT id FROM variants ORDER BY id"):
             out["variants"].append(full_variant(r["id"]))
