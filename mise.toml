@@ -1,0 +1,3 @@
+# Python 3.12, as in CI and the Dockerfile.
+[tools]
+python = "3.12"
